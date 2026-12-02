@@ -1,0 +1,664 @@
+{
+  "id": "MissedCall000001",
+  "name": "Missed call -> instant text-back -> CRM lead -> follow-up",
+  "active": false,
+  "nodes": [
+    {
+      "id": "e38f2601-1588-44ea-9f03-559f0d17c113",
+      "name": "Phone system: missed call (webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "missed-call",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "webhookId": "64eaf266-c19c-4148-8d9b-d867b6af6a81"
+    },
+    {
+      "id": "89ce467d-2caf-4116-a8a5-826372157e2c",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "include": "all",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "9179478b-5ce9-4e46-8914-a6e576ce2255",
+              "name": "timezone",
+              "value": "America/Chicago",
+              "type": "string"
+            },
+            {
+              "id": "3be716ca-77d4-47bd-9fe1-420e3f30a833",
+              "name": "openHour",
+              "value": 8,
+              "type": "number"
+            },
+            {
+              "id": "8323d699-9a7c-4ea3-8a52-9a34ccf2053b",
+              "name": "closeHour",
+              "value": 17,
+              "type": "number"
+            },
+            {
+              "id": "deefcaff-89d5-43bd-bb05-c20c7b1546b7",
+              "name": "businessName",
+              "value": "Lone Star Plumbing",
+              "type": "string"
+            },
+            {
+              "id": "adac9edd-78d7-4a3b-bffa-0f35f1106804",
+              "name": "businessPhone",
+              "value": "+15125550100",
+              "type": "string"
+            },
+            {
+              "id": "d550be13-29c0-49d1-9644-f827a1bff1f4",
+              "name": "onCallPhone",
+              "value": "+15125550111",
+              "type": "string"
+            },
+            {
+              "id": "8270cbac-5dd5-462a-bf71-f8af32c85fe5",
+              "name": "bookingLink",
+              "value": "https://book.example.com/lone-star",
+              "type": "string"
+            },
+            {
+              "id": "6ee3b3d6-1806-4b6b-b854-ff5b89398cc2",
+              "name": "twilioApi",
+              "value": "http://127.0.0.1:5680/twilio/2010-04-01/Accounts/ACdemo0000000000000000000000000000",
+              "type": "string"
+            },
+            {
+              "id": "9f7247fc-647d-4656-8a70-57007eb9bb9b",
+              "name": "fsmApi",
+              "value": "http://127.0.0.1:5680/fsm",
+              "type": "string"
+            },
+            {
+              "id": "700f25a0-9db6-435d-999e-a46ae8815968",
+              "name": "slackWebhook",
+              "value": "http://127.0.0.1:5680/slack/webhook",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f94074cb-0ab1-4722-ad7e-ce82fcbd2fb5",
+      "name": "Normalize call + business hours",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Works with Twilio / RingCentral / Aircall style payloads (form or JSON).\nconst c = $input.first().json;\nconst b = c.body || {};\nconst tz = c.timezone;\nconst at = b.Timestamp ? DateTime.fromJSDate(new Date(b.Timestamp)) : DateTime.now();\nconst local = at.setZone(tz);\nconst weekend = local.weekday >= 6;\nconst afterHours = weekend || local.hour < c.openHour || local.hour >= c.closeHour;\nreturn [{ json: { ...c, body: undefined, headers: undefined,\n  from: b.From, callStatus: String(b.CallStatus || 'no-answer').toLowerCase(), callSid: b.CallSid,\n  localTime: local.toFormat('ccc HH:mm'), afterHours,\n  missed: ['no-answer', 'busy', 'failed', 'voicemail', 'canceled'].includes(String(b.CallStatus || 'no-answer').toLowerCase()) } }];"
+      }
+    },
+    {
+      "id": "6bbed704-1bcf-45ab-b3ae-7469421cee48",
+      "name": "Missed and textable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f8a15494-3051-43bc-a56a-b11c44966267",
+              "leftValue": "={{ $json.missed && /^\\+1\\d{10}$/.test($json.from) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "793f1687-c82e-4d73-9ab7-5c1c37d7d82b",
+      "name": "Ignore (answered or not a US mobile)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        880,
+        180
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "e205bd00-19af-4e8c-a2c6-6da106e7a7f4",
+      "name": "CRM: look up caller by phone",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -20
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.fsmApi }}/customers",
+        "options": {
+          "timeout": 5000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "phone",
+              "value": "={{ $json.from }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "8eecd275-b12b-467d-b949-950d21ca983e",
+      "name": "Pick message template",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -20
+      ],
+      "parameters": {
+        "jsCode": "const c = $('Normalize call + business hours').first().json;\nconst r = $input.first().json;\nconst customer = (r && r.data && r.data[0]) || null;\nconst hi = customer ? 'Hi ' + customer.name.split(' ')[0] + ', ' : 'Hi, ';\nconst text = c.afterHours\n  ? hi + 'this is ' + c.businessName + '. Sorry we missed your call, our office is closed right now.\\nReply 1 if this is an emergency (leak, no water, sewage) and our on-call tech will call you.\\nReply 2 to book a visit, or use ' + c.bookingLink\n  : hi + 'this is ' + c.businessName + '. Sorry we missed your call, we are on another line. Reply here or book at ' + c.bookingLink;\nreturn [{ json: { ...c, customer, smsText: text } }];"
+      }
+    },
+    {
+      "id": "4f264682-1736-4a90-85d4-08b56d2215b2",
+      "name": "CRM: create or merge lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        -20
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.fsmApi }}/leads",
+        "options": {
+          "timeout": 5000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ phone: $json.from, source: 'missed_call', customer_id: $json.customer ? $json.customer.id : null, after_hours: $json.afterHours, note: 'Missed call ' + $json.localTime + ($json.customer ? ' (existing customer ' + $json.customer.name + ')' : ' (new caller)') }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "31aab8dc-bb3b-4a63-a2a8-a37ad55fea49",
+      "name": "First touch for this lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        -20
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0bb43303-dd32-4e5d-8047-8b815d8446af",
+              "leftValue": "={{ $json.touches === 1 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "bef93946-fe3f-4efa-a11e-8305c76028ee",
+      "name": "Already texted (no double text)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        160
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "d2f900e4-9975-4508-98b1-70d71b5097a5",
+      "name": "Twilio: text the caller back",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        -20
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Pick message template').first().json.twilioApi }}/Messages.json",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Pick message template').first().json.from }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Pick message template').first().json.businessPhone }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ $('Pick message template').first().json.smsText }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "TwilioMock000001",
+          "name": "Twilio account SID + token (mock)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "2f2dad22-de40-46f7-bdfe-29dd4beea278",
+      "name": "Wait for a reply (demo 25 s, prod 15 min)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        -20
+      ],
+      "parameters": {
+        "amount": 25,
+        "unit": "seconds"
+      },
+      "webhookId": "93453a32-1780-45eb-be38-383806bd05ac"
+    },
+    {
+      "id": "d5302c40-b262-4791-a739-198c187dff2a",
+      "name": "CRM: re-read lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        -20
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Pick message template').first().json.fsmApi }}/leads/{{ $('CRM: create or merge lead').first().json.id }}",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "66c8a876-3c1f-4c66-8ea5-f7775ff6b4a1",
+      "name": "Still no reply?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        -20
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "36cd6722-6c21-41f0-9b90-ae7008511fea",
+              "leftValue": "={{ !$json.replied && !$json.followups && $json.status !== 'closed' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "e4797a8a-c228-47ca-a872-577f8c71e369",
+      "name": "Twilio: one follow-up text",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Pick message template').first().json.twilioApi }}/Messages.json",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Pick message template').first().json.from }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Pick message template').first().json.businessPhone }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ 'Just checking in from ' + $('Pick message template').first().json.businessName + '. Still need help? Reply 1 for an emergency or 2 to book. Reply STOP to opt out.' }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "TwilioMock000001",
+          "name": "Twilio account SID + token (mock)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "59974bd3-229e-4238-bb13-722d0ce05010",
+      "name": "CRM: log follow-up",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        -100
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Pick message template').first().json.fsmApi }}/leads/{{ $('CRM: create or merge lead').first().json.id }}",
+        "options": {
+          "timeout": 5000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ followups: 1, status: 'followed_up' }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "93bd5b78-c7b3-432b-884c-25237fc5743e",
+      "name": "Replied, closed or already followed up",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        100
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "d5b8c95f-f873-448f-aee6-22487eaa6bf3",
+      "name": "Note 4908",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -400
+      ],
+      "parameters": {
+        "content": "## Missed call -> text-back\nFor home-services shops that miss calls after 5 pm and on weekends.\n\n- Text within seconds, wording depends on open/closed and known/new caller.\n- Lead is created or merged in the CRM (no duplicates on repeat calls).\n- Repeat calls merge into the open lead and are not texted twice.\n- One follow-up if no reply, then stop (no spam). STOP is honored.\n- Replies are triaged by the **SMS reply** workflow.",
+        "width": 520,
+        "height": 260,
+        "color": 4
+      }
+    }
+  ],
+  "connections": {
+    "Phone system: missed call (webhook)": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Normalize call + business hours",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize call + business hours": {
+      "main": [
+        [
+          {
+            "node": "Missed and textable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Missed and textable?": {
+      "main": [
+        [
+          {
+            "node": "CRM: look up caller by phone",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignore (answered or not a US mobile)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM: look up caller by phone": {
+      "main": [
+        [
+          {
+            "node": "Pick message template",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick message template": {
+      "main": [
+        [
+          {
+            "node": "CRM: create or merge lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM: create or merge lead": {
+      "main": [
+        [
+          {
+            "node": "First touch for this lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First touch for this lead?": {
+      "main": [
+        [
+          {
+            "node": "Twilio: text the caller back",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Already texted (no double text)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio: text the caller back": {
+      "main": [
+        [
+          {
+            "node": "Wait for a reply (demo 25 s, prod 15 min)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for a reply (demo 25 s, prod 15 min)": {
+      "main": [
+        [
+          {
+            "node": "CRM: re-read lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM: re-read lead": {
+      "main": [
+        [
+          {
+            "node": "Still no reply?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still no reply?": {
+      "main": [
+        [
+          {
+            "node": "Twilio: one follow-up text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Replied, closed or already followed up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio: one follow-up text": {
+      "main": [
+        [
+          {
+            "node": "CRM: log follow-up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "errorWorkflow": "OpsErrorAlert001"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

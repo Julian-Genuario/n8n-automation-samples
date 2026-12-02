@@ -1,0 +1,8 @@
+{
+  "hot_lead": { "name": "Maya Chen", "email": "maya.chen@northwind.io", "phone": "(415) 555-0134", "message": "Need pricing for 40 seats, demo ASAP", "source": "website", "utm_campaign": "q4-retargeting" },
+  "small_lead": { "name": "Tom Reyes", "email": "tom@acme-dental.com", "message": "Do you integrate with Google Calendar?", "source": "website" },
+  "freemail_lead": { "name": "Jo Park", "email": "jo.park@gmail.com", "message": "Just browsing", "source": "facebook-ad" },
+  "unknown_domain": { "name": "Sam Ortiz", "email": "sam@ortiz-roofing.com", "phone": "512-555-0170", "message": "Want a quote for a CRM integration", "source": "website" },
+  "invalid": { "name": "", "email": "not-an-email", "message": "?" },
+  "parked_lead": { "name": "Lee Novak", "email": "lee@novak-hvac.com", "phone": "512-555-0181", "message": "Call me about pricing", "source": "website" }
+}

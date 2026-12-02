@@ -1,0 +1,45 @@
+# Booking bot: end-to-end run  2026-12-02T03:33:28.277Z
+
+PASS  /start asks for email  -> Hi Alice! I can book you a slot for 2026-12-02.
+What is your email?
+PASS  invalid email is rejected, state kept
+PASS  valid email -> slot menu  -> Open slots on 2026-12-02: / 09:00  10:00  11:00  12:00  13:00  14:00  15:00  16:00 / Reply with a time, e.g. 09:00
+
+## Race: Alice and Bob confirm 10:00 at the same moment
+PASS  exactly one of them gets 10:00  -> Alice: "Sorry, 10:00 was just taken." | Bob: "Booked! 10:00 on 2026-12-02 (booking #1)."
+PASS  the other one gets alternatives without restarting  -> Sorry, 10:00 was just taken. / Closest open slots: 09:00, 11:00, 12:00 / Reply with one of them.
+PASS  database holds a single 10:00 booking
+PASS  Alice books 11:00 from the same conversation
+
+## Telegram re-delivers the same update twice
+PASS  duplicate update_id answered once  -> 1 reply
+
+## Repeat submission must not duplicate the CRM contact
+PASS  Alice booked a second slot
+PASS  HubSpot has 1 contact per email (2 total)  -> 501:bob@example.com:2026-12-02 10:00, 502:alice@example.com:2026-12-02 14:00
+PASS  second booking updated the existing contact (PATCH)
+
+## Out of hours request
+PASS  20:00 is refused with nearest slots  -> 20:00 is outside our hours (on the hour, 09:00 to 16:00). / Closest open slots: 16:00, 15:00, 13:00 / Reply with one of them.
+
+## HubSpot outage: booking still confirmed, CRM sync parked
+PASS  booking confirmed while HubSpot is down
+PASS  contact sync parked in crm_outbox  -> {"email":"bob@example.com","last_error":"503 - \"{\\\"status\\\":\\\"error\\\",\\\"message\\\":\\\"hubspot unavailable (injected)\\\"}\""}
+
+## Same person from two devices, HubSpot search index lagging (forces the 409 path)
+PASS  both bookings confirmed
+PASS  409 on create was resolved to the existing id (PATCH), still one contact  -> 1 contact(s)
+
+## Cancel frees the slot
+PASS  cancel confirms and frees the slot  -> Cancelled booking #4 (14:00). That slot is open again. Send /start to book a new one.
+PASS  14:00 shows up as open again  -> Open slots on 2026-12-02: / 09:00  14:00  16:00 / Reply with a time, e.g. 09:00
+
+## n8n executions recorded: 50  (statuses: success)
+{"id":"1","chat_id":"1002","email":"bob@example.com","starts":"2026-12-02 10:00:00","status":"confirmed"}
+{"id":"3","chat_id":"1001","email":"alice@example.com","starts":"2026-12-02 11:00:00","status":"confirmed"}
+{"id":"4","chat_id":"1001","email":"alice@example.com","starts":"2026-12-02 14:00:00","status":"cancelled"}
+{"id":"5","chat_id":"1002","email":"bob@example.com","starts":"2026-12-02 15:00:00","status":"confirmed"}
+{"id":"6","chat_id":"1003","email":"carol@example.com","starts":"2026-12-02 12:00:00","status":"confirmed"}
+{"id":"7","chat_id":"1004","email":"carol@example.com","starts":"2026-12-02 13:00:00","status":"confirmed"}
+
+18 passed, 0 failed  (2026-12-02T03:34:13.674Z)

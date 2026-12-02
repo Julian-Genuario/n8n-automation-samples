@@ -1,0 +1,605 @@
+{
+  "id": "LeadIntake000001",
+  "name": "Lead intake: validate -> dedupe -> enrich -> CRM (retries, fallback, DLQ)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "a5a81568-e750-4a1b-bfba-e28878be2edf",
+      "name": "Lead form webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "de138741-bb72-4298-b1c1-5e5422a47ed4"
+    },
+    {
+      "id": "e0e9aecd-b8fb-4bda-8275-851ef509b2c0",
+      "name": "Validate & normalize lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const b = $input.first().json.body || {};\nconst email = String(b.email || '').trim().toLowerCase();\nconst name = String(b.name || '').trim();\nconst errors = [];\nif (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) errors.push('email is missing or invalid');\nif (!name) errors.push('name is required');\nlet phone = String(b.phone || '').replace(/[^\\d+]/g, '');\nif (phone && !phone.startsWith('+')) phone = '+1' + phone;\nreturn [{ json: { valid: errors.length === 0, errors, lead: {\n  name, email, phone: phone || null, company: b.company || null,\n  message: String(b.message || '').slice(0, 1000), source: b.source || 'website',\n  utm_campaign: b.utm_campaign || null, received_at: new Date().toISOString() } } }];"
+      }
+    },
+    {
+      "id": "79066af4-d2bc-489b-bc02-8cfe0e703a52",
+      "name": "Lead is valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0f299373-e357-4a98-9de0-6834c15d34c5",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "c9042953-6007-4429-9da8-0f34423d059d",
+      "name": "422: invalid lead",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        180
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"rejected\", errors: $json.errors }) }}",
+        "options": {
+          "responseCode": 422
+        }
+      }
+    },
+    {
+      "id": "8d12ce22-ec18-418b-81fe-bd5cf3e3cd7a",
+      "name": "Dedupe: claim email for today",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        -20
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins AS (\n  INSERT INTO leads.seen (email) VALUES ($1) ON CONFLICT DO NOTHING RETURNING email\n) SELECT EXISTS (SELECT 1 FROM ins) AS first_time;",
+        "options": {
+          "queryReplacement": "={{ [$json.lead.email] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "06cb73cb-ca7f-4252-a1e6-b3747c8e85f3",
+      "name": "First time today?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        -20
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "aed457c7-8dd9-4a2d-89a8-41c157d6421b",
+              "leftValue": "={{ $json.first_time }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "36b84196-3545-498a-bd46-eb6f194a48cb",
+      "name": "200: duplicate skipped",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        160
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"duplicate\", email: $('Validate & normalize lead').first().json.lead.email }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "bbb09381-7b7a-4395-80a3-710710e3ddc3",
+      "name": "Enrich: company lookup (3 tries)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -40
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "http://127.0.0.1:5680/enrich",
+        "options": {
+          "timeout": 3000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "email",
+              "value": "={{ $('Validate & normalize lead').first().json.lead.email }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "2bcdf49d-7fcb-4dda-a026-145d4cfd35cf",
+      "name": "Fallback: domain-only enrichment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        120
+      ],
+      "parameters": {
+        "jsCode": "// Enrichment failed after 3 tries: carry on with what we can infer, never block the lead.\nconst lead = $('Validate & normalize lead').first().json.lead;\nconst domain = lead.email.split('@')[1];\nconst free = /^(gmail|yahoo|hotmail|outlook|icloud)\\./.test(domain);\nreturn [{ json: { fallback: true, domain, company: free ? null : domain.split('.')[0].replace(/-/g, ' '), employees: null, industry: null } }];"
+      }
+    },
+    {
+      "id": "7b499be6-d59d-4260-8b40-cde0bf02b524",
+      "name": "Score lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -40
+      ],
+      "parameters": {
+        "jsCode": "const lead = $('Validate & normalize lead').first().json.lead;\nconst e = $input.first().json;\nconst freeMail = /@(gmail|yahoo|hotmail|outlook|icloud)\\./.test(lead.email);\nlet score = 20;\nif (!freeMail) score += 20;\nif (e.employees >= 50) score += 25; else if (e.employees) score += 10;\nif (lead.phone) score += 10;\nif (/(pricing|quote|demo|asap|urgent)/i.test(lead.message)) score += 25;\nreturn [{ json: { ...lead, company: lead.company || e.company || null, employees: e.employees ?? null,\n  industry: e.industry ?? null, enrichment: e.fallback ? 'fallback' : 'ok', score: Math.min(score, 100) } }];"
+      }
+    },
+    {
+      "id": "05a4623b-7fbf-48dc-a7ee-41ec69a50a41",
+      "name": "CRM: upsert contact (3 tries)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        -40
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5680/crm/contacts",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CrmApiKeyMock001",
+          "name": "CRM API key (mock)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "c4311bc8-dc0e-4707-85bd-141d891c7195",
+      "name": "Hot lead? (score >= 70)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        -120
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "76ec4d18-5585-4498-aa7d-1cac84196f9e",
+              "leftValue": "={{ $json.score >= 70 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "b997bcea-f8fa-411e-bad6-2a356c8c02ad",
+      "name": "Slack: ping #sales",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        -200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5680/slack/webhook",
+        "options": {
+          "timeout": 5000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: 'Hot lead (' + $json.score + '): ' + $json.name + ' <' + $json.email + '> ' + ($json.company || '') + ' | ' + $('Validate & normalize lead').first().json.lead.message.slice(0, 80) }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "10dfd318-6687-473f-96af-4f45d3d3325a",
+      "name": "201: lead created",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2420,
+        -120
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"created\", crm_id: $('CRM: upsert contact (3 tries)').first().json.id, score: $('CRM: upsert contact (3 tries)').first().json.score }) }}",
+        "options": {
+          "responseCode": 201
+        }
+      }
+    },
+    {
+      "id": "dbd994e6-b7ff-41bd-9643-6a1df8bc452f",
+      "name": "Dead-letter: park lead for replay",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1980,
+        140
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO leads.dead_letter (email, payload, last_error)\nVALUES ($1, $2::jsonb, $3) RETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$('Score lead').first().json.email, JSON.stringify($('Score lead').first().json), String(($json.error && ($json.error.message || $json.error)) || 'CRM error').slice(0, 300)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "898e3718-e44d-4db3-802f-c2ca5da950d4",
+      "name": "Slack: warn #ops (lead parked)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5680/slack/webhook",
+        "options": {
+          "timeout": 5000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: 'CRM rejected ' + $('Score lead').first().json.email + ' after 3 tries. Parked in dead-letter #' + $json.id + ', replay runs every 10 min.' }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "7651d464-148b-415c-b46e-3dd1636c29c9",
+      "name": "202: accepted, queued",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2420,
+        140
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"queued\", dead_letter_id: $('Dead-letter: park lead for replay').first().json.id }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      }
+    },
+    {
+      "id": "ee1b8763-2155-4117-9106-68ba67d3c1d2",
+      "name": "Note 847b",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -420
+      ],
+      "parameters": {
+        "content": "## Lead intake\nEvery external call has retries + an error output.\n\n- **Enrichment down** -> domain-only fallback, lead continues.\n- **CRM down** (after 3 tries) -> dead-letter table + #ops ping, caller gets 202. Nothing is dropped.\n- **Duplicate** same email same day -> 200, CRM not called.\n- **Bad payload** -> 422 with reasons.\n- Anything unexpected -> error workflow posts to #ops-alerts.\n\nNaming: `<system>: <action> (<policy>)`",
+        "width": 520,
+        "height": 300,
+        "color": 4
+      }
+    }
+  ],
+  "connections": {
+    "Lead form webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate & normalize lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & normalize lead": {
+      "main": [
+        [
+          {
+            "node": "Lead is valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead is valid?": {
+      "main": [
+        [
+          {
+            "node": "Dedupe: claim email for today",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "422: invalid lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedupe: claim email for today": {
+      "main": [
+        [
+          {
+            "node": "First time today?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First time today?": {
+      "main": [
+        [
+          {
+            "node": "Enrich: company lookup (3 tries)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "200: duplicate skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich: company lookup (3 tries)": {
+      "main": [
+        [
+          {
+            "node": "Score lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fallback: domain-only enrichment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fallback: domain-only enrichment": {
+      "main": [
+        [
+          {
+            "node": "Score lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score lead": {
+      "main": [
+        [
+          {
+            "node": "CRM: upsert contact (3 tries)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM: upsert contact (3 tries)": {
+      "main": [
+        [
+          {
+            "node": "Hot lead? (score >= 70)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dead-letter: park lead for replay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hot lead? (score >= 70)": {
+      "main": [
+        [
+          {
+            "node": "Slack: ping #sales",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "201: lead created",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack: ping #sales": {
+      "main": [
+        [
+          {
+            "node": "201: lead created",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dead-letter: park lead for replay": {
+      "main": [
+        [
+          {
+            "node": "Slack: warn #ops (lead parked)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack: warn #ops (lead parked)": {
+      "main": [
+        [
+          {
+            "node": "202: accepted, queued",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "errorWorkflow": "OpsErrorAlert001"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

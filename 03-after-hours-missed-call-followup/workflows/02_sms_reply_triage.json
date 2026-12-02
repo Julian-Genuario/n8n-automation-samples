@@ -1,0 +1,659 @@
+{
+  "id": "SmsReply00000001",
+  "name": "SMS reply -> triage (emergency / booking / opt-out) -> route",
+  "active": false,
+  "nodes": [
+    {
+      "id": "390b1868-e765-491e-a484-a595851a4147",
+      "name": "Twilio: inbound SMS (webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sms-inbound",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "webhookId": "4d5cd5c7-eb58-4b50-a177-62761dae373d"
+    },
+    {
+      "id": "2186bc0d-31c7-4268-90bf-203841478e6c",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "include": "all",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "5d0afc1d-e380-4f5b-9f03-659c174427c5",
+              "name": "timezone",
+              "value": "America/Chicago",
+              "type": "string"
+            },
+            {
+              "id": "db45504d-760f-4ba4-9620-6c808445276c",
+              "name": "openHour",
+              "value": 8,
+              "type": "number"
+            },
+            {
+              "id": "76d219eb-2d55-4060-84a3-cf28dc41abff",
+              "name": "closeHour",
+              "value": 17,
+              "type": "number"
+            },
+            {
+              "id": "db4fb796-c0c8-42db-a9e4-07ae0d5b7863",
+              "name": "businessName",
+              "value": "Lone Star Plumbing",
+              "type": "string"
+            },
+            {
+              "id": "5a8da86a-69dc-4dcb-b3be-6afaec420965",
+              "name": "businessPhone",
+              "value": "+15125550100",
+              "type": "string"
+            },
+            {
+              "id": "8596139c-acce-4ac1-9cd3-9a872ef6d20c",
+              "name": "onCallPhone",
+              "value": "+15125550111",
+              "type": "string"
+            },
+            {
+              "id": "0a95db45-228d-47e6-b4f4-aa06313c5002",
+              "name": "bookingLink",
+              "value": "https://book.example.com/lone-star",
+              "type": "string"
+            },
+            {
+              "id": "64bb5a0d-5e4e-44c7-9c8f-e3b1403f9653",
+              "name": "twilioApi",
+              "value": "http://127.0.0.1:5680/twilio/2010-04-01/Accounts/ACdemo0000000000000000000000000000",
+              "type": "string"
+            },
+            {
+              "id": "46af8661-1aef-4cbc-97d8-b891a4bdde3c",
+              "name": "fsmApi",
+              "value": "http://127.0.0.1:5680/fsm",
+              "type": "string"
+            },
+            {
+              "id": "742c7e0c-67be-4655-89eb-03e5a7542f41",
+              "name": "slackWebhook",
+              "value": "http://127.0.0.1:5680/slack/webhook",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a966f3f6-e71d-4139-bcb7-bf07646b284d",
+      "name": "CRM: find open lead for this number",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.fsmApi }}/leads",
+        "options": {
+          "timeout": 5000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "phone",
+              "value": "={{ $json.body.From }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "37e788c0-3105-476d-8618-00adaa0d7eee",
+      "name": "Classify reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Keyword rules: predictable, free, auditable. An LLM classifier can replace this node 1:1.\nconst c = $('Config').first().json;\nconst text = String(c.body.Body || '').trim();\nconst t = text.toLowerCase();\nconst leads = ($input.first().json.data || []).filter(l => l.status !== 'closed');\nconst lead = leads[leads.length - 1] || null;\nlet intent = 'other';\nif (/^(stop|unsubscribe|cancel|quit)$/.test(t)) intent = 'opt_out';\nelse if (/^1\\b/.test(t) || /(emergenc|leak|flood|burst|water (is )?(coming|everywhere|spreading)|no water|sewage|overflow|gas smell)/.test(t)) intent = 'urgent';\nelse if (/^2\\b/.test(t) || /(book|schedule|appointment|tomorrow|estimate|quote)/.test(t)) intent = 'booking';\nreturn [{ json: { ...c, body: undefined, headers: undefined, from: c.body.From, text, intent, lead } }];"
+      }
+    },
+    {
+      "id": "058f51d5-a861-4cd3-b382-106d780e99d5",
+      "name": "CRM: mark lead replied",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $json.fsmApi }}/leads/{{ $json.lead ? $json.lead.id : 'none' }}",
+        "options": {
+          "timeout": 5000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ replied: true, intent: $json.intent, status: $json.intent === 'opt_out' ? 'closed' : ($json.intent === 'urgent' ? 'dispatching' : 'replied'), note: 'Caller said: ' + $json.text.slice(0, 120) }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "464b5bc1-20ae-437e-aa15-7b7e1e79433a",
+      "name": "Route by intent",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "9cc669b3-9e4d-46f9-86ab-ec80aa805823",
+                    "leftValue": "={{ $('Classify reply').first().json.intent }}",
+                    "rightValue": "urgent",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "urgent"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "d99b5978-93b6-43fd-a855-f00a7dc0a423",
+                    "leftValue": "={{ $('Classify reply').first().json.intent }}",
+                    "rightValue": "booking",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "booking"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "7ac38a6b-9a90-48a8-b554-22c45293be47",
+                    "leftValue": "={{ $('Classify reply').first().json.intent }}",
+                    "rightValue": "opt_out",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "opt_out"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "ea03a04d-5c45-4334-b358-e2e2e6589543",
+                    "leftValue": "={{ $('Classify reply').first().json.intent }}",
+                    "rightValue": "other",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "other"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e0ec662c-b277-4d22-b244-a305cb1a1184",
+      "name": "Twilio: page on-call tech",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1360,
+        -220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Classify reply').first().json.twilioApi }}/Messages.json",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Classify reply').first().json.onCallPhone }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Classify reply').first().json.businessPhone }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ 'URGENT after-hours: ' + $('Classify reply').first().json.from + ' says \"' + $('Classify reply').first().json.text.slice(0, 100) + '\". Call them back now.' }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "TwilioMock000001",
+          "name": "Twilio account SID + token (mock)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "58f4fdc6-dfe5-4d42-9036-cc5fb1b56ed0",
+      "name": "Slack: #dispatch alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1580,
+        -220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Classify reply').first().json.slackWebhook }}",
+        "options": {
+          "timeout": 5000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: ':rotating_light: Emergency from ' + $('Classify reply').first().json.from + ': ' + $('Classify reply').first().json.text + ' (on-call tech paged)' }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "a691d090-4c63-4ec2-8adc-00d3e2ce297f",
+      "name": "Twilio: tell caller help is coming",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1800,
+        -220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Classify reply').first().json.twilioApi }}/Messages.json",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Classify reply').first().json.from }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Classify reply').first().json.businessPhone }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ 'Got it. Our on-call technician has been notified and will call you within 10 minutes. If water is spreading, shut off the main valve.' }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "TwilioMock000001",
+          "name": "Twilio account SID + token (mock)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "81756311-e79e-4b45-b1d5-01539d93ac03",
+      "name": "Twilio: send booking link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1360,
+        -40
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Classify reply').first().json.twilioApi }}/Messages.json",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Classify reply').first().json.from }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Classify reply').first().json.businessPhone }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ 'Great, pick any time that works here: ' + $('Classify reply').first().json.bookingLink + ' . We will confirm by text.' }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "TwilioMock000001",
+          "name": "Twilio account SID + token (mock)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "9e47df65-0abe-4022-ac56-50af5122982a",
+      "name": "Twilio: confirm opt-out",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1360,
+        120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Classify reply').first().json.twilioApi }}/Messages.json",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Classify reply').first().json.from }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Classify reply').first().json.businessPhone }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ 'You are unsubscribed from ' + $('Classify reply').first().json.businessName + ' texts. Reply START to resubscribe.' }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "TwilioMock000001",
+          "name": "Twilio account SID + token (mock)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "f9490505-4787-4e24-bb75-e744605ae5cb",
+      "name": "Twilio: office will call at 8",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1360,
+        280
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Classify reply').first().json.twilioApi }}/Messages.json",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Classify reply').first().json.from }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Classify reply').first().json.businessPhone }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ 'Thanks! Someone from our office will call you after 8 am. Reply 1 if it is an emergency.' }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "TwilioMock000001",
+          "name": "Twilio account SID + token (mock)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    }
+  ],
+  "connections": {
+    "Twilio: inbound SMS (webhook)": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "CRM: find open lead for this number",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM: find open lead for this number": {
+      "main": [
+        [
+          {
+            "node": "Classify reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify reply": {
+      "main": [
+        [
+          {
+            "node": "CRM: mark lead replied",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM: mark lead replied": {
+      "main": [
+        [
+          {
+            "node": "Route by intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by intent": {
+      "main": [
+        [
+          {
+            "node": "Twilio: page on-call tech",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Twilio: send booking link",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Twilio: confirm opt-out",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Twilio: office will call at 8",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio: page on-call tech": {
+      "main": [
+        [
+          {
+            "node": "Slack: #dispatch alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack: #dispatch alert": {
+      "main": [
+        [
+          {
+            "node": "Twilio: tell caller help is coming",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "errorWorkflow": "OpsErrorAlert001"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

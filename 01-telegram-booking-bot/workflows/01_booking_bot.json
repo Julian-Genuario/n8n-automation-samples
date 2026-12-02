@@ -1,0 +1,1070 @@
+{
+  "id": "BookingBot000001",
+  "name": "Booking bot: Telegram -> Postgres (slot lock) -> HubSpot",
+  "active": false,
+  "nodes": [
+    {
+      "id": "2f380ea4-e473-4f12-aa19-dd7ab5eb65b0",
+      "name": "Telegram webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "tg-booking",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "webhookId": "256df320-4d9e-42e0-8b3d-47991240e9da"
+    },
+    {
+      "id": "83d50d7b-f9f8-4581-a521-4be28cb9942a",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "include": "all",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "34367d36-e664-4e56-be85-16f513f4ee7c",
+              "name": "telegramApi",
+              "value": "http://127.0.0.1:5680/telegram/botTEST-TOKEN",
+              "type": "string"
+            },
+            {
+              "id": "c47d371f-4311-4c83-bdfc-2b8f056dc22b",
+              "name": "hubspotApi",
+              "value": "http://127.0.0.1:5680/hubspot",
+              "type": "string"
+            },
+            {
+              "id": "d24abbd7-5716-4e5d-a998-e320204f9420",
+              "name": "resource",
+              "value": "room-1",
+              "type": "string"
+            },
+            {
+              "id": "c2454286-9d74-4d92-92b4-7de5b6462c92",
+              "name": "bookingDate",
+              "value": "={{ $now.setZone('America/New_York').plus({ days: 1 }).toFormat('yyyy-MM-dd') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c267a4b1-538f-4979-918b-e635725fa988",
+      "name": "Parse Telegram update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// One Telegram update in, one clean item out. Non-message updates are ignored.\nconst cfg = $input.first().json;\nconst u = cfg.body || {};\nconst msg = u.message || u.edited_message;\nif (!msg || !msg.chat) return [];\nreturn [{ json: {\n  update_id: u.update_id,\n  chat_id: msg.chat.id,\n  name: (msg.from && msg.from.first_name) || 'there',\n  text: String(msg.text || '').trim(),\n  telegramApi: cfg.telegramApi, hubspotApi: cfg.hubspotApi,\n  resource: cfg.resource, bookingDate: cfg.bookingDate,\n} }];"
+      }
+    },
+    {
+      "id": "c0d20efa-a2ca-48f2-88a6-1459a5885074",
+      "name": "Claim update_id + load session",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Idempotency + state in one round trip.\n-- Telegram re-sends an update if it does not get a fast 200: the second copy is ignored.\nWITH claim AS (\n  INSERT INTO booking.processed_updates (update_id) VALUES ($1)\n  ON CONFLICT DO NOTHING RETURNING update_id\n), sess AS (\n  INSERT INTO booking.sessions (chat_id, name) VALUES ($2, $3)\n  ON CONFLICT (chat_id) DO UPDATE SET name = EXCLUDED.name\n  RETURNING state, email\n)\nSELECT EXISTS (SELECT 1 FROM claim) AS first_delivery, sess.state, sess.email FROM sess;",
+        "options": {
+          "queryReplacement": "={{ [$json.update_id, $json.chat_id, $json.name] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      }
+    },
+    {
+      "id": "2410118d-b863-4339-8e93-0bd580ad4854",
+      "name": "First delivery?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "be180e41-2aba-4161-b6b5-9890e9dd055c",
+              "leftValue": "={{ $json.first_delivery }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "9669d5fa-388e-46e4-b688-ed8fb77ff435",
+      "name": "Ignore Telegram re-delivery",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        180
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "538319c9-bc1e-43f5-9ca7-4618860dec90",
+      "name": "Decide next step (state machine)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        -20
+      ],
+      "parameters": {
+        "jsCode": "// Conversation state lives in Postgres, so a conflict never forces the user to start over.\nconst u = $('Parse Telegram update').first().json;\nconst s = $input.first().json;\nconst text = u.text, lower = text.toLowerCase();\nconst emailRe = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/;\nconst out = { action: 'reply', reply: null, nextState: s.state, email: s.email, requestedStart: null };\n\nif (lower === '/cancel') {\n  out.action = 'cancel';\n} else if (lower === '/start' || s.state === 'new') {\n  if (s.email) { out.action = 'list_slots'; out.nextState = 'awaiting_slot'; }\n  else { out.reply = 'Hi ' + u.name + '! I can book you a slot for ' + u.bookingDate + '.\\nWhat is your email?'; out.nextState = 'awaiting_email'; }\n} else if (s.state === 'awaiting_email') {\n  if (emailRe.test(text)) { out.email = lower; out.action = 'list_slots'; out.nextState = 'awaiting_slot'; }\n  else out.reply = 'That does not look like an email. Try again, e.g. ana@example.com';\n} else if (s.state === 'awaiting_slot') {\n  const m = text.match(/^(\\d{1,2})(?::(\\d{2}))?$/);\n  if (m && +m[1] < 24) { out.action = 'book'; out.requestedStart = u.bookingDate + ' ' + m[1].padStart(2, '0') + ':' + (m[2] || '00'); }\n  else out.action = 'list_slots';\n} else {\n  out.reply = 'You already have a booking. Send /start to book another slot or /cancel to cancel it.';\n}\nreturn [{ json: { ...u, ...out } }];"
+      }
+    },
+    {
+      "id": "e2546c97-e374-429e-99f0-0627e6d9169c",
+      "name": "Route by action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1220,
+        -20
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "39579678-f32a-4fa9-b65a-27b7a5b1af38",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "reply",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reply"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "1c0ecdfa-1514-4636-91f9-d162a627f534",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "list_slots",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "list_slots"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "239b73e0-6589-456f-ace5-6d0aabce755c",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "book",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "book"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "22eaa55c-72f4-4dd8-9248-f3222a6075c4",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "cancel",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "cancel"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a58668be-b9bb-4115-9d16-bf3398acffc8",
+      "name": "Find open slots",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1480,
+        -140
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT to_char(s, 'HH24:MI') AS label\nFROM generate_series($1::date + time '09:00', $1::date + time '16:00', interval '1 hour') AS s\nWHERE NOT EXISTS (\n  SELECT 1 FROM booking.bookings b\n  WHERE b.resource = $2 AND b.status = 'confirmed'\n    AND b.slot && tsrange(s, s + interval '1 hour'))\nORDER BY s;",
+        "options": {
+          "queryReplacement": "={{ [$json.bookingDate, $json.resource] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "a08c6741-a917-473c-be3e-313372ce667a",
+      "name": "Format slot menu",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1700,
+        -140
+      ],
+      "parameters": {
+        "jsCode": "const d = $('Decide next step (state machine)').first().json;\nconst labels = $input.all().map(i => i.json.label).filter(Boolean);\nconst reply = labels.length\n  ? 'Open slots on ' + d.bookingDate + ':\\n' + labels.join('  ') + '\\nReply with a time, e.g. ' + labels[0]\n  : 'Sorry, ' + d.bookingDate + ' is fully booked. Send /start tomorrow to see new slots.';\nreturn [{ json: { ...d, reply, nextState: 'awaiting_slot' } }];"
+      }
+    },
+    {
+      "id": "0d24ef5b-1bbf-43c6-a842-6cfaf4db07d4",
+      "name": "Insert booking (DB blocks overlaps)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1480,
+        40
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- The exclusion constraint no_double_booking does the locking.\n-- Two people confirming 10:00 at the same instant: one row wins, the other gets NULL.\nWITH req AS (SELECT $4::timestamp AS t),\nok AS (SELECT t, (t::time BETWEEN time '09:00' AND time '16:00' AND date_trunc('hour', t) = t) AS within_hours FROM req),\nins AS (\n  INSERT INTO booking.bookings (chat_id, email, resource, slot)\n  SELECT $1, $2, $3, tsrange(t, t + interval '1 hour') FROM ok WHERE within_hours\n  ON CONFLICT ON CONSTRAINT no_double_booking DO NOTHING\n  RETURNING id\n)\nSELECT (SELECT id FROM ins) AS booking_id, (SELECT within_hours FROM ok) AS within_hours;",
+        "options": {
+          "queryReplacement": "={{ [$json.chat_id, $json.email, $json.resource, $json.requestedStart] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      }
+    },
+    {
+      "id": "5291abd6-fbf8-4c56-8fdb-4f5c2ee31c22",
+      "name": "Slot locked for this user?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1700,
+        40
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c338edef-cf4e-4e42-98ac-ed20f770e4d8",
+              "leftValue": "={{ !!$json.booking_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "26d2da97-0a8d-401c-b13e-a36afe76c524",
+      "name": "Find nearest open slots",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1920,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT to_char(s, 'HH24:MI') AS label\nFROM generate_series($1::date + time '09:00', $1::date + time '16:00', interval '1 hour') AS s\nWHERE NOT EXISTS (\n  SELECT 1 FROM booking.bookings b\n  WHERE b.resource = $2 AND b.status = 'confirmed' AND b.slot && tsrange(s, s + interval '1 hour'))\nORDER BY abs(extract(epoch FROM s - $3::timestamp)), s\nLIMIT 3;",
+        "options": {
+          "queryReplacement": "={{ [$('Decide next step (state machine)').first().json.bookingDate, $('Decide next step (state machine)').first().json.resource, $('Decide next step (state machine)').first().json.requestedStart] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "efd6d78a-1804-4790-a6df-234bc26e1959",
+      "name": "Offer alternatives (keep state)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2140,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// Same conversation, same state: the user just picks another time.\nconst d = $('Decide next step (state machine)').first().json;\nconst b = $('Insert booking (DB blocks overlaps)').first().json;\nconst labels = $input.all().map(i => i.json.label).filter(Boolean);\nconst time = d.requestedStart.slice(11);\nconst why = b.within_hours ? 'Sorry, ' + time + ' was just taken.' : time + ' is outside our hours (on the hour, 09:00 to 16:00).';\nconst reply = labels.length ? why + '\\nClosest open slots: ' + labels.join(', ') + '\\nReply with one of them.' : why + ' The day is now fully booked.';\nreturn [{ json: { ...d, reply, nextState: 'awaiting_slot' } }];"
+      }
+    },
+    {
+      "id": "15640c2d-bd89-4ad4-8053-710591a45d7f",
+      "name": "HubSpot: search contact by email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1920,
+        -20
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Decide next step (state machine)').first().json.hubspotApi }}/crm/v3/objects/contacts/search",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'email', operator: 'EQ', value: $('Decide next step (state machine)').first().json.email }] }], properties: ['email', 'firstname'], limit: 1 }) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "HubspotMock00001",
+          "name": "HubSpot private app token (mock)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "793c4a80-a7a1-459b-9a6c-31e807df3392",
+      "name": "Contact exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2140,
+        -20
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4f103aee-e908-4201-a11a-22f06075afe1",
+              "leftValue": "={{ $json.total > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "798ed018-032c-45df-89b3-2ef4e588b2e1",
+      "name": "HubSpot: create contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2360,
+        60
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Decide next step (state machine)').first().json.hubspotApi }}/crm/v3/objects/contacts",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { email: $('Decide next step (state machine)').first().json.email, firstname: $('Decide next step (state machine)').first().json.name, last_booking: $('Decide next step (state machine)').first().json.requestedStart, lifecyclestage: 'lead' } }) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "HubspotMock00001",
+          "name": "HubSpot private app token (mock)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "2729bce0-ff8e-49ea-9a8e-0a19064a1098",
+      "name": "Resolve contact id (search hit or 409)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2580,
+        -40
+      ],
+      "parameters": {
+        "jsCode": "// HubSpot has no reliable upsert by email: search first, and if a parallel\n// submission created the contact in between, the 409 body carries the existing id.\nconst out = [];\nfor (const i of $input.all()) {\n  const j = i.json;\n  const fromSearch = j.results && j.results[0] && j.results[0].id;\n  const m = JSON.stringify(j).match(/Existing ID: (\\d+)/);\n  const id = fromSearch || (m && m[1]);\n  if (id) out.push({ json: { contact_id: id } });\n  else out.push({ json: { contact_id: null, crm_error: JSON.stringify(j.error || j).slice(0, 300) } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "f9aef6ae-54fa-4ee6-a2b8-042763baf92f",
+      "name": "Have a contact id?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2800,
+        -40
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ff41cdbf-7818-46d9-baaf-0000f63ca494",
+              "leftValue": "={{ !!$json.contact_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "9e4918b1-e6f5-4ce8-b868-68dd13fe6bbc",
+      "name": "HubSpot: update contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3020,
+        -60
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Decide next step (state machine)').first().json.hubspotApi }}/crm/v3/objects/contacts/{{ $json.contact_id }}",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { email: $('Decide next step (state machine)').first().json.email, firstname: $('Decide next step (state machine)').first().json.name, last_booking: $('Decide next step (state machine)').first().json.requestedStart, lifecyclestage: 'lead' } }) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "HubspotMock00001",
+          "name": "HubSpot private app token (mock)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "2286a7ab-6d91-480c-bdf8-da0beb386429",
+      "name": "Park CRM sync in outbox",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3020,
+        160
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO booking.crm_outbox (email, payload, last_error)\nVALUES ($1, $2::jsonb, $3) RETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$('Decide next step (state machine)').first().json.email, JSON.stringify({ email: $('Decide next step (state machine)').first().json.email, last_booking: $('Decide next step (state machine)').first().json.requestedStart }), String($json.crm_error || ($json.error && $json.error.message) || 'HubSpot unavailable').slice(0, 300)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "91dc4da0-a685-4064-9945-11178bc8efe2",
+      "name": "Build confirmation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3240,
+        40
+      ],
+      "parameters": {
+        "jsCode": "const d = $('Decide next step (state machine)').first().json;\nconst b = $('Insert booking (DB blocks overlaps)').first().json;\nconst reply = 'Booked! ' + d.requestedStart.slice(11) + ' on ' + d.bookingDate + ' (booking #' + b.booking_id + ').\\nSend /cancel if your plans change.';\nreturn [{ json: { ...d, reply, nextState: 'booked' } }];"
+      }
+    },
+    {
+      "id": "230353a6-eb98-4c10-a7f1-a243c9489840",
+      "name": "Cancel latest booking",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1480,
+        380
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Cancelled rows fall outside the constraint's WHERE, so the slot frees up immediately.\nUPDATE booking.bookings SET status = 'cancelled', cancelled_at = now()\nWHERE id = (SELECT id FROM booking.bookings WHERE chat_id = $1 AND status = 'confirmed' ORDER BY created_at DESC LIMIT 1)\nRETURNING id, to_char(lower(slot), 'HH24:MI') AS label;",
+        "options": {
+          "queryReplacement": "={{ [$json.chat_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "d9206803-234b-4be8-a27f-a86defb87692",
+      "name": "Cancellation reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1700,
+        380
+      ],
+      "parameters": {
+        "jsCode": "const d = $('Decide next step (state machine)').first().json;\nconst c = $input.first().json;\nconst reply = c.id ? 'Cancelled booking #' + c.id + ' (' + c.label + '). That slot is open again. Send /start to book a new one.' : 'You have no active booking. Send /start to book.';\nreturn [{ json: { ...d, reply, nextState: 'new' } }];"
+      }
+    },
+    {
+      "id": "b732e1bf-b552-4179-be47-8cd89d4883e1",
+      "name": "Save state + reply text",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3460,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE booking.sessions\nSET state = $2, email = COALESCE($3, email), updated_at = now()\nWHERE chat_id = $1\nRETURNING chat_id, state, $4::text AS reply, $5::text AS telegram_api;",
+        "options": {
+          "queryReplacement": "={{ [$json.chat_id, $json.nextState, $json.email, $json.reply, $json.telegramApi] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      }
+    },
+    {
+      "id": "a514e23f-228e-45f4-877d-3fea8351c4f9",
+      "name": "Telegram: sendMessage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3680,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.telegram_api }}/sendMessage",
+        "options": {
+          "timeout": 5000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chat_id, text: $json.reply }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "3fb5ba94-4bd8-466c-bf3c-a5209f49ca2c",
+      "name": "Note 3889",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -420
+      ],
+      "parameters": {
+        "content": "## Booking bot\nTelegram (or any webhook) -> n8n -> Postgres -> HubSpot.\n\n1. **Idempotent**: `update_id` claimed once, re-deliveries ignored.\n2. **No double bookings**: Postgres exclusion constraint, cancelled rows never block.\n3. **State continuity**: on a conflict the user stays in `awaiting_slot` and gets the closest open slots.\n4. **Clean CRM sync**: search by email -> update, else create; a 409 race reuses the existing id. HubSpot down -> outbox, booking still confirmed.",
+        "width": 560,
+        "height": 300,
+        "color": 4
+      }
+    }
+  ],
+  "connections": {
+    "Telegram webhook": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Parse Telegram update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Telegram update": {
+      "main": [
+        [
+          {
+            "node": "Claim update_id + load session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim update_id + load session": {
+      "main": [
+        [
+          {
+            "node": "First delivery?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First delivery?": {
+      "main": [
+        [
+          {
+            "node": "Decide next step (state machine)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignore Telegram re-delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide next step (state machine)": {
+      "main": [
+        [
+          {
+            "node": "Route by action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by action": {
+      "main": [
+        [
+          {
+            "node": "Save state + reply text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find open slots",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insert booking (DB blocks overlaps)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cancel latest booking",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find open slots": {
+      "main": [
+        [
+          {
+            "node": "Format slot menu",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format slot menu": {
+      "main": [
+        [
+          {
+            "node": "Save state + reply text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert booking (DB blocks overlaps)": {
+      "main": [
+        [
+          {
+            "node": "Slot locked for this user?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slot locked for this user?": {
+      "main": [
+        [
+          {
+            "node": "HubSpot: search contact by email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find nearest open slots",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find nearest open slots": {
+      "main": [
+        [
+          {
+            "node": "Offer alternatives (keep state)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Offer alternatives (keep state)": {
+      "main": [
+        [
+          {
+            "node": "Save state + reply text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot: search contact by email": {
+      "main": [
+        [
+          {
+            "node": "Contact exists?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Park CRM sync in outbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contact exists?": {
+      "main": [
+        [
+          {
+            "node": "Resolve contact id (search hit or 409)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HubSpot: create contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot: create contact": {
+      "main": [
+        [
+          {
+            "node": "Build confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resolve contact id (search hit or 409)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve contact id (search hit or 409)": {
+      "main": [
+        [
+          {
+            "node": "Have a contact id?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Have a contact id?": {
+      "main": [
+        [
+          {
+            "node": "HubSpot: update contact",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Park CRM sync in outbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot: update contact": {
+      "main": [
+        [
+          {
+            "node": "Build confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Park CRM sync in outbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Park CRM sync in outbox": {
+      "main": [
+        [
+          {
+            "node": "Build confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build confirmation": {
+      "main": [
+        [
+          {
+            "node": "Save state + reply text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cancel latest booking": {
+      "main": [
+        [
+          {
+            "node": "Cancellation reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cancellation reply": {
+      "main": [
+        [
+          {
+            "node": "Save state + reply text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save state + reply text": {
+      "main": [
+        [
+          {
+            "node": "Telegram: sendMessage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "errorWorkflow": "OpsErrorAlert001"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

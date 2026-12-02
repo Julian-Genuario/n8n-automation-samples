@@ -1,0 +1,36 @@
+# After-hours follow-up: end-to-end run  2026-12-02T03:34:53.594Z
+
+## A: new caller, 21:40 Tuesday, never replies
+PASS  instant after-hours text sent  -> Hi, this is Lone Star Plumbing. Sorry we missed your call, our office is closed right now.
+PASS  lead created in CRM  -> L-7001 Missed call Tue 21:40 (new caller)
+
+## B: existing customer, Saturday morning, replies "1" (emergency)
+PASS  text greets the known customer by name  -> Hi Dana, this is Lone Star Plumbing. Sorry we missed your call, our office is closed right now.
+PASS  on-call tech paged by SMS
+PASS  #dispatch alert in Slack
+PASS  caller told help is coming
+PASS  CRM lead marked replied / urgent / dispatching  -> L-7002 dispatching
+
+## C: daytime missed call, asks to book
+PASS  daytime wording (no "closed")
+PASS  booking link sent
+
+## D: STOP is honored, answered calls and landlines are ignored
+PASS  opt-out confirmed and lead closed
+PASS  no text for answered call or invalid number
+
+## Repeat call merges into the same lead
+PASS  still one lead for caller A, touches = 2  -> touches 2
+PASS  no second instant text for the repeat call
+
+## Follow-up after the wait (demo wait = 25 s)
+PASS  A (no reply) got exactly one follow-up  -> 2 texts to A
+PASS  B (replied) got no follow-up
+
+## Morning digest
+PASS  digest posted  -> Overnight missed calls: 2 (urgent 1, booking 0, no reply 1) / - +15125550199: no reply, followed_up, followed up / - +15125550142: urgent, dispatching
+n8n executions (missed-call): 24  statuses: {"success":24}
+n8n executions (sms-reply): 12  statuses: {"success":12}
+n8n executions (digest): 4  statuses: {"success":4}
+
+16 passed, 0 failed  (2026-12-02T03:35:40.301Z)

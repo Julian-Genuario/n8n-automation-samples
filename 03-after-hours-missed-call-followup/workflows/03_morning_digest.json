@@ -1,0 +1,248 @@
+{
+  "id": "MorningDigest001",
+  "name": "Morning digest: overnight leads -> Slack (07:45 weekdays)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "7e11ee09-1dff-4922-993d-429e3face7a6",
+      "name": "Weekdays 07:45",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "45 7 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "4da2d34a-d00e-4c80-a6c9-925144c057fb",
+      "name": "Ops: run digest now (webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        180
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "morning-digest",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "webhookId": "98408ab1-7cae-43df-a388-adbee85d834f"
+    },
+    {
+      "id": "c04ab713-d089-44bd-9310-ab7f0606c098",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        80
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "include": "all",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "18d1bd69-2326-4695-875b-9d922cd7470d",
+              "name": "timezone",
+              "value": "America/Chicago",
+              "type": "string"
+            },
+            {
+              "id": "e8ff1216-a27a-46a5-8e1e-ccfbd8f500ce",
+              "name": "openHour",
+              "value": 8,
+              "type": "number"
+            },
+            {
+              "id": "ef54588c-9cb7-48c9-a7be-20f5ebbfa4b7",
+              "name": "closeHour",
+              "value": 17,
+              "type": "number"
+            },
+            {
+              "id": "3872decc-9a78-4d3b-8ffc-b6039882b7a0",
+              "name": "businessName",
+              "value": "Lone Star Plumbing",
+              "type": "string"
+            },
+            {
+              "id": "344e36a1-4b29-46e5-b523-e3e814d564fe",
+              "name": "businessPhone",
+              "value": "+15125550100",
+              "type": "string"
+            },
+            {
+              "id": "d77e7981-77f0-4727-b454-357839b37a82",
+              "name": "onCallPhone",
+              "value": "+15125550111",
+              "type": "string"
+            },
+            {
+              "id": "160b96c8-5a3e-4d68-8e1f-5dbce4a46d23",
+              "name": "bookingLink",
+              "value": "https://book.example.com/lone-star",
+              "type": "string"
+            },
+            {
+              "id": "731cfddb-c7d3-4c0b-bfdd-ad32c315bf20",
+              "name": "twilioApi",
+              "value": "http://127.0.0.1:5680/twilio/2010-04-01/Accounts/ACdemo0000000000000000000000000000",
+              "type": "string"
+            },
+            {
+              "id": "9f3e17dd-2122-404b-900b-48a34f2cb988",
+              "name": "fsmApi",
+              "value": "http://127.0.0.1:5680/fsm",
+              "type": "string"
+            },
+            {
+              "id": "a980da05-3562-4c2c-8ce9-ee7196274c56",
+              "name": "slackWebhook",
+              "value": "http://127.0.0.1:5680/slack/webhook",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "defe6b91-6f4a-4202-b80b-a04f5f049a1f",
+      "name": "CRM: list leads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        80
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.fsmApi }}/leads",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "8a243a08-278e-4dc8-a400-a2ef9e0ca034",
+      "name": "Build digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        80
+      ],
+      "parameters": {
+        "jsCode": "const leads = $input.first().json.data || [];\nconst overnight = leads.filter(l => l.source === 'missed_call' && l.after_hours);\nconst by = k => overnight.filter(l => (l.intent || 'no reply') === k).length;\nconst lines = overnight.map(l => '- ' + l.phone + ': ' + (l.intent || 'no reply') + ', ' + l.status + (l.followups ? ', followed up' : ''));\nconst text = 'Overnight missed calls: ' + overnight.length + ' (urgent ' + by('urgent') + ', booking ' + by('booking') + ', no reply ' + by('no reply') + ')\\n' + lines.join('\\n');\nreturn [{ json: { text } }];"
+      }
+    },
+    {
+      "id": "e226a7ec-2baa-4ade-b1e9-16cbd7c99b5e",
+      "name": "Slack: post digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.slackWebhook }}",
+        "options": {
+          "timeout": 5000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.text }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    }
+  ],
+  "connections": {
+    "Weekdays 07:45": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ops: run digest now (webhook)": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "CRM: list leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM: list leads": {
+      "main": [
+        [
+          {
+            "node": "Build digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build digest": {
+      "main": [
+        [
+          {
+            "node": "Slack: post digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "errorWorkflow": "OpsErrorAlert001"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

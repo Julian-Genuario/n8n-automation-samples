@@ -1,0 +1,42 @@
+# Lead intake: end-to-end run  2026-12-02T03:34:14.090Z
+
+## Happy path (enrichment API is flaky: 2 x 429 then OK)
+PASS  hot lead -> 201 created  -> {"status":"created","crm_id":"crm_1","score":100} in 3104 ms
+PASS  enrichment retried until it worked (429, 429, 200)  -> 429,429,200
+PASS  CRM record has enrichment + score  -> Northwind Logistics, score 100
+PASS  #sales pinged for hot lead
+PASS  regular lead -> 201, no Slack ping  -> {"status":"created","crm_id":"crm_2","score":50}
+
+## Duplicate and invalid payloads
+PASS  same email again today (different case) -> 200 duplicate  -> {"status":"duplicate","email":"maya.chen@northwind.io"}
+PASS  CRM not called for the duplicate
+PASS  invalid payload -> 422 with reasons  -> {"status":"rejected","errors":["email is missing or invalid","name is required"]}
+
+## Enrichment API completely down -> fallback
+PASS  lead still created with domain-only enrichment  -> ortiz roofing / enrichment=fallback
+
+## CRM down -> 3 tries -> dead-letter queue, caller gets 202
+PASS  caller gets 202 queued  -> {"status":"queued","dead_letter_id":"1"} after 4143 ms
+PASS  CRM was tried 3 times  -> 3 x 503
+PASS  lead parked in leads.dead_letter  -> {"id":"1","email":"lee@novak-hvac.com","status":"pending","attempts":1}
+PASS  #ops warned
+
+## Replay while CRM still down -> attempts bumped
+PASS  still pending, attempts = 2  -> {"status":"pending","attempts":2}
+
+## CRM back -> replay drains the queue
+PASS  dead letter marked replayed  -> {"status":"replayed","attempts":2}
+PASS  lead now in CRM
+PASS  replay summary posted
+
+## Gives up after 5 attempts and escalates
+PASS  status gave_up after 5th failure  -> {"status":"gave_up","attempts":5}
+PASS  #ops escalation posted
+
+## Unexpected failure -> error workflow alerts #ops-alerts
+PASS  error workflow posted to Slack  -> :rotating_light: Workflow "Lead intake: validate -> dedupe -> enrich -> CRM (retries, fallback, DLQ)" failed at node "Dedupe: claim email for today": relation "leads.seen" does not exist | execution 123
+n8n executions (intake): 14  statuses: {"error":2,"success":12}
+n8n executions (replay): 6  statuses: {"success":6}
+n8n executions (error-alert): 2  statuses: {"success":2}
+
+20 passed, 0 failed  (2026-12-02T03:34:53.298Z)

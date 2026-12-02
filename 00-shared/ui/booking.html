@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Booking bot - test chats</title>
+<style>
+  :root { --bg:#e7ebf0; --pane:#fff; --me:#effdde; --bot:#fff; --ink:#1f2328; --muted:#6b7280; --accent:#2aabee; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.4 system-ui,Segoe UI,sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:10px 18px; background:#fff; border-bottom:1px solid #d6dbe1; display:flex; gap:14px; align-items:center; }
+  header b { font-size:16px; } header span { color:var(--muted); font-size:13px; }
+  .wrap { display:grid; grid-template-columns:1fr 1fr 300px; gap:14px; padding:14px; height:calc(100vh - 50px); }
+  .chat { background:#cfdde8; border-radius:10px; display:flex; flex-direction:column; overflow:hidden; }
+  .chat h3 { margin:0; padding:9px 14px; background:#fff; font-size:14px; display:flex; justify-content:space-between; }
+  .chat h3 small { color:var(--muted); font-weight:400; }
+  .msgs { flex:1; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:6px; }
+  .m { max-width:82%; padding:7px 10px; border-radius:10px; white-space:pre-wrap; box-shadow:0 1px 1px rgba(0,0,0,.08); }
+  .m.user { align-self:flex-end; background:var(--me); }
+  .m.bot { align-self:flex-start; background:var(--bot); }
+  .m.bot::before { content:'BookingBot'; display:block; font-size:12px; color:var(--accent); font-weight:600; }
+  form { display:flex; gap:6px; padding:8px; background:#fff; }
+  input { flex:1; padding:8px 10px; border:1px solid #cfd6dd; border-radius:8px; font:inherit; }
+  button { padding:8px 12px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:inherit; cursor:pointer; }
+  .side { background:#fff; border-radius:10px; padding:12px; overflow-y:auto; font-size:13px; }
+  .side h4 { margin:4px 0 8px; font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+  .row { padding:6px 0; border-bottom:1px solid #eef0f2; }
+  .ok { color:#1a7f37; } .bad { color:#cf222e; }
+  code { font-size:12px; }
+</style></head>
+<body>
+<header><b>Telegram booking bot</b><span>test harness: each pane posts a Telegram-format update to the n8n webhook; replies come back through a mocked Bot API</span></header>
+<div class="wrap">
+  <div class="chat" id="c1001"><h3>Alice <small>chat_id 1001</small></h3><div class="msgs"></div>
+    <form><input placeholder="Message"><button>Send</button></form></div>
+  <div class="chat" id="c1002"><h3>Bob <small>chat_id 1002</small></h3><div class="msgs"></div>
+    <form><input placeholder="Message"><button>Send</button></form></div>
+  <div class="side"><h4>HubSpot contacts (mock)</h4><div id="hs"></div><h4 style="margin-top:16px">API calls</h4><div id="calls"></div></div>
+</div>
+<script>
+const names = { 1001: 'Alice', 1002: 'Bob' };
+async function say(chat, text, opts = {}) {
+  await fetch('/ui-api/telegram/send', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ chat_id: chat, first_name: names[chat], text, ...opts }) });
+}
+window.say = say;
+document.querySelectorAll('.chat').forEach(el => {
+  const chat = +el.id.slice(1);
+  el.querySelector('form').onsubmit = e => { e.preventDefault(); const i = el.querySelector('input'); if (i.value) say(chat, i.value); i.value = ''; };
+});
+async function refresh() {
+  for (const chat of [1001, 1002]) {
+    const ms = await (await fetch('/ui-api/telegram/messages?chat_id=' + chat)).json();
+    const box = document.querySelector(`#c${chat} .msgs`);
+    if (box.childElementCount !== ms.length) {
+      box.innerHTML = ms.map(m => `<div class="m ${m.from}"></div>`).join('');
+      [...box.children].forEach((d, i) => d.append(document.createTextNode(ms[i].text)));
+      box.scrollTop = box.scrollHeight;
+    }
+  }
+  const st = await (await fetch('/admin/state')).json();
+  document.getElementById('hs').innerHTML = st.hubspot.map(c => `<div class="row"><b>#${c.id}</b> ${c.properties.email}<br><code>last_booking: ${c.properties.last_booking || '-'}</code></div>`).join('') || '<div class="row">none yet</div>';
+  document.getElementById('calls').innerHTML = st.calls.filter(c => c.svc === 'hubspot' || c.svc === 'telegram').slice(-12).reverse()
+    .map(c => `<div class="row"><span class="${c.status < 400 ? 'ok' : 'bad'}">${c.status}</span> ${c.svc} ${c.method} <code>${c.note}</code></div>`).join('');
+}
+setInterval(refresh, 700); refresh();
+</script>
+</body></html>
