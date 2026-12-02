@@ -26,7 +26,7 @@ Every HTTP call retries 3 times. Answered calls and numbers that are not valid U
 | `workflows/*.json` | The 4 workflows |
 | `test-data/run-tests.mjs` | End-to-end test (16 checks) |
 | `evidence/test-run.log` | Last run: 16 passed, 0 failed |
-| `evidence/demo_video.mp4` | 2-min silent walkthrough with captions |
+| [demo video](https://drive.google.com/file/d/1qWljj_X7I34eoKuGELEl_rsOR8iw2tsZ/view) | 2-min silent walkthrough with captions |
 | `evidence/*.png` | Screenshots |
 
 ## Setup

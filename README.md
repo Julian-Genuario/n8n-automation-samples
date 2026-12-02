@@ -13,9 +13,9 @@ here runs on a laptop and no real credentials are involved.
 
 Demo videos (about 2 minutes each, screen only, captions instead of voice):
 
-- 01 booking bot: VIDEO_01
-- 02 lead intake: VIDEO_02
-- 03 missed calls: VIDEO_03
+- 01 booking bot: https://drive.google.com/file/d/1NEPfi1N_9XO9CFMTsqTpLivMnbHoLyQ2/view
+- 02 lead intake: https://drive.google.com/file/d/1WwRrkVnVm_IgXc5GcfWgHOWOT3rFnEZe/view
+- 03 missed calls: https://drive.google.com/file/d/1qWljj_X7I34eoKuGELEl_rsOR8iw2tsZ/view
 
 ## Layout
 

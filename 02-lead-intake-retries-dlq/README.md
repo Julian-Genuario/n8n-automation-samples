@@ -32,7 +32,7 @@ the node list alone.
 | `test-data/leads.json` | Sample payloads (hot, regular, free-mail, unknown domain, invalid, parked) |
 | `test-data/run-tests.mjs` | End-to-end test (20 checks) |
 | `evidence/test-run.log` | Last run: 20 passed, 0 failed |
-| `evidence/demo_video.mp4` | 2-min silent walkthrough: editor, naming, retry settings, failure handling |
+| [demo video](https://drive.google.com/file/d/1WwRrkVnVm_IgXc5GcfWgHOWOT3rFnEZe/view) | 2-min silent walkthrough: editor, naming, retry settings, failure handling |
 
 ## Setup
 

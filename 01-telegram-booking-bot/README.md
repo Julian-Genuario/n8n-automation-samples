@@ -27,7 +27,7 @@ Telegram re-delivers webhooks that are not answered quickly; each `update_id` is
 | `schema.sql` | Tables + exclusion constraint (Postgres 13+, needs `btree_gist`) |
 | `test-data/run-tests.mjs` | End-to-end test against the live webhook (18 checks) |
 | `evidence/test-run.log` | Output of the last test run (18 passed, 0 failed) |
-| `evidence/demo_video.mp4` | 2-min silent screen recording with captions |
+| [demo video](https://drive.google.com/file/d/1NEPfi1N_9XO9CFMTsqTpLivMnbHoLyQ2/view) | 2-min silent screen recording with captions |
 | `evidence/*.png` | Screenshots of the editor, node config, chat test and execution |
 
 ## Flow
