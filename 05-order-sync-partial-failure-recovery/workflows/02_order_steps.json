@@ -1,0 +1,655 @@
+{
+  "id": "OrderSteps000001",
+  "name": "Orders: steps (3PL shipment + invoice), resumable",
+  "active": false,
+  "nodes": [
+    {
+      "id": "f1f4753f-bbd0-4fde-be9e-13924eb3f20f",
+      "name": "When called (order_id)",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "9e8e21e6-cbe2-431c-bd6a-3b7c1d238907",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "include": "all",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c947f816-b706-4e30-9704-4422c3a05b06",
+              "name": "tplApi",
+              "value": "http://127.0.0.1:5680/3pl",
+              "type": "string"
+            },
+            {
+              "id": "1ca82569-3222-49e6-81af-2dece08091fb",
+              "name": "accountingApi",
+              "value": "http://127.0.0.1:5680/accounting",
+              "type": "string"
+            },
+            {
+              "id": "88728ae9-15e9-45fe-b3f8-546785f46a10",
+              "name": "slackWebhook",
+              "value": "http://127.0.0.1:5680/slack/webhook",
+              "type": "string"
+            },
+            {
+              "id": "bc5a6cf3-82f9-4d16-b3ef-d079e639580e",
+              "name": "maxAttempts",
+              "value": 5,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0dd897c5-0ae7-48a6-a2dd-911d5725a2ab",
+      "name": "Load order state",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM orders.sync WHERE order_id = $1;",
+        "options": {
+          "queryReplacement": "={{ [$('When called (order_id)').first().json.order_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      }
+    },
+    {
+      "id": "2a8204d4-528d-4cde-bbfa-54c1fcf4d337",
+      "name": "Map order to 3PL + invoice payloads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// One place where Shopify fields are mapped. Bad data stops here with a clear message (-> error workflow alert).\nconst s = $input.first().json;\nconst o = s.payload;\nconst addr = o.shipping_address;\nif (!addr || !addr.address1 || !addr.zip) throw new Error('Order ' + o.name + ' has no usable shipping address');\nif (!(o.line_items || []).length) throw new Error('Order ' + o.name + ' has no line items');\nconst items = o.line_items.map(li => ({ sku: li.sku, qty: li.quantity, name: li.title }));\nreturn [{ json: { ...s,\n  shipment: { order_ref: o.name, ship_to: { name: addr.name, address1: addr.address1, city: addr.city, zip: addr.zip, country: addr.country_code }, items, service: 'ground' },\n  invoice: { reference: o.name, customer: { email: o.email, name: addr.name }, currency: o.currency,\n    lines: o.line_items.map(li => ({ sku: li.sku, qty: li.quantity, unit_price: Number(li.price) })), shipping: Number(o.total_shipping_price_set?.shop_money?.amount || 0), total: Number(o.total_price) } } }];"
+      }
+    },
+    {
+      "id": "0359592e-b86d-4dc9-8689-ad796e54224f",
+      "name": "Shipment missing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6b3b3e61-3b13-49aa-a55f-ca4dbe9ead09",
+              "leftValue": "={{ !$json.shipment_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "acae330b-8665-49f0-9515-a32207c41611",
+      "name": "3PL: create shipment (3 tries)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        -120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.tplApi }}/shipments",
+        "options": {
+          "timeout": 3000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'order-' + $('Map order to 3PL + invoice payloads').first().json.order_id + '-shipment' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Map order to 3PL + invoice payloads').first().json.shipment) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "TplApiKeyMock001",
+          "name": "3PL API key (mock)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "422af00f-6c19-4f59-aba1-ced636aea8c7",
+      "name": "Save shipment id",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1260,
+        -200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE orders.sync SET shipment_id = $2, last_error = NULL, updated_at = now() WHERE order_id = $1 RETURNING order_id;",
+        "options": {
+          "queryReplacement": "={{ [$('Map order to 3PL + invoice payloads').first().json.order_id, $json.id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      }
+    },
+    {
+      "id": "217501df-8ba0-499e-b395-4b49c978ee94",
+      "name": "Record 3PL error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1260,
+        -40
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE orders.sync SET last_error = $2, updated_at = now() WHERE order_id = $1 RETURNING order_id;",
+        "options": {
+          "queryReplacement": "={{ [$('Map order to 3PL + invoice payloads').first().json.order_id, '3PL: ' + ($json.error?.message || 'failed').slice(0, 200)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      }
+    },
+    {
+      "id": "ae50f3ed-33d2-4302-a675-426861156e20",
+      "name": "Invoice missing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b6bf8b8f-aa2f-42c5-b910-f315de5e30d6",
+              "leftValue": "={{ !$('Map order to 3PL + invoice payloads').first().json.invoice_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "6fa8fbea-0cee-4c3a-9872-5dc4faeba4ac",
+      "name": "Accounting: create invoice (3 tries)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1720,
+        -120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.accountingApi }}/invoices",
+        "options": {
+          "timeout": 3000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'order-' + $('Map order to 3PL + invoice payloads').first().json.order_id + '-invoice' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Map order to 3PL + invoice payloads').first().json.invoice) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "AcctApiKeyMock01",
+          "name": "Accounting API key (mock)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "6f0aa2e5-3a01-40a6-a87f-c5129432794e",
+      "name": "Save invoice id",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1960,
+        -200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE orders.sync SET invoice_id = $2, updated_at = now() WHERE order_id = $1 RETURNING order_id;",
+        "options": {
+          "queryReplacement": "={{ [$('Map order to 3PL + invoice payloads').first().json.order_id, $json.id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      }
+    },
+    {
+      "id": "c9074f2d-933b-4e7b-9ac2-247a4514347d",
+      "name": "Record accounting error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1960,
+        -40
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE orders.sync SET last_error = concat_ws(' | ', last_error, $2::text), updated_at = now() WHERE order_id = $1 RETURNING order_id;",
+        "options": {
+          "queryReplacement": "={{ [$('Map order to 3PL + invoice payloads').first().json.order_id, 'Accounting: ' + ($json.error?.message || 'failed').slice(0, 200)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      }
+    },
+    {
+      "id": "715ac4d5-8ef2-40c8-a03b-493647924232",
+      "name": "Finalize status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2200,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE orders.sync SET\n  attempts = attempts + CASE WHEN shipment_id IS NULL OR invoice_id IS NULL THEN 1 ELSE 0 END,\n  status = CASE WHEN shipment_id IS NOT NULL AND invoice_id IS NOT NULL THEN 'synced'\n                WHEN attempts + 1 >= $2 THEN 'needs_human' ELSE 'parked' END,\n  updated_at = now()\nWHERE order_id = $1\nRETURNING order_id, order_name, status, attempts, shipment_id, invoice_id, last_error;",
+        "options": {
+          "queryReplacement": "={{ [$('Map order to 3PL + invoice payloads').first().json.order_id, $('Config').first().json.maxAttempts] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      }
+    },
+    {
+      "id": "4d4fd73b-1676-4030-b6a4-abdbbfb05929",
+      "name": "Still pending?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b613b3f6-8801-4e11-9e6a-5053e92d44b3",
+              "leftValue": "={{ $json.status !== 'synced' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "499a4792-7c64-4d31-9e4c-8c832c0d1f85",
+      "name": "Slack: #ops step parked",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.slackWebhook }}",
+        "options": {
+          "timeout": 5000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: ($json.status === 'needs_human' ? ':sos: Needs a human: ' : ':warning: Parked: ') + 'order ' + $json.order_name + ' | pending: ' + [!$json.shipment_id && '3PL shipment', !$json.invoice_id && 'invoice'].filter(Boolean).join(' + ') + ' | attempt ' + $json.attempts + '/' + $('Config').first().json.maxAttempts + ' | ' + ($json.last_error || '') + ($json.status === 'needs_human' ? '' : ' | auto-retry in 10 min') }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "71f7889b-a0e1-4c4f-b214-163f6a92503e",
+      "name": "Synced",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        100
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "3094d56c-287f-4130-9ae8-ca7871671de9",
+      "name": "Note 200b",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        560,
+        -420
+      ],
+      "parameters": {
+        "content": "## Resumable steps\nEach step saves its result id. A re-run only does the missing steps, so a replay never ships an order twice.\n\n- 3 tries per call; timeouts are retried with the **same Idempotency-Key**.\n- A step that still fails is recorded, the other step still runs.\n- Parked orders are retried every 10 min; after 5 attempts -> needs a human.",
+        "width": 560,
+        "height": 250,
+        "color": 4
+      }
+    }
+  ],
+  "connections": {
+    "When called (order_id)": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Load order state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load order state": {
+      "main": [
+        [
+          {
+            "node": "Map order to 3PL + invoice payloads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map order to 3PL + invoice payloads": {
+      "main": [
+        [
+          {
+            "node": "Shipment missing?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shipment missing?": {
+      "main": [
+        [
+          {
+            "node": "3PL: create shipment (3 tries)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Invoice missing?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3PL: create shipment (3 tries)": {
+      "main": [
+        [
+          {
+            "node": "Save shipment id",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record 3PL error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save shipment id": {
+      "main": [
+        [
+          {
+            "node": "Invoice missing?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record 3PL error": {
+      "main": [
+        [
+          {
+            "node": "Invoice missing?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invoice missing?": {
+      "main": [
+        [
+          {
+            "node": "Accounting: create invoice (3 tries)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accounting: create invoice (3 tries)": {
+      "main": [
+        [
+          {
+            "node": "Save invoice id",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record accounting error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save invoice id": {
+      "main": [
+        [
+          {
+            "node": "Finalize status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record accounting error": {
+      "main": [
+        [
+          {
+            "node": "Finalize status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize status": {
+      "main": [
+        [
+          {
+            "node": "Still pending?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still pending?": {
+      "main": [
+        [
+          {
+            "node": "Slack: #ops step parked",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Synced",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "errorWorkflow": "OpsErrorAlert001"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

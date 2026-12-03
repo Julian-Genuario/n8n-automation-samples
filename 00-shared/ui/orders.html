@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Order sync: mock 3PL + accounting</title>
+<style>
+  body { margin:0; font:14px/1.45 system-ui,Segoe UI,sans-serif; background:#f6f8fa; color:#1f2328; }
+  header { padding:12px 18px; background:#fff; border-bottom:1px solid #d0d7de; display:flex; gap:14px; align-items:center; }
+  header b { font-size:16px; } .pill { padding:3px 10px; border-radius:99px; background:#dafbe1; color:#1a7f37; font-size:12.5px; font-weight:600; }
+  .pill.down { background:#ffebe9; color:#cf222e; } .pill.flaky, .pill.commit-then-timeout { background:#fff8c5; color:#7d4e00; }
+  .grid { display:grid; grid-template-columns:1.25fr 1fr; grid-template-rows: 1fr 1fr; gap:12px; padding:12px; height:calc(100vh - 74px); box-sizing:border-box; }
+  section { background:#fff; border:1px solid #d0d7de; border-radius:8px; padding:10px 14px; overflow:auto; }
+  section.tall { grid-row: 1 / span 2; }
+  h4 { margin:2px 0 8px; font-size:12px; text-transform:uppercase; color:#59636e; letter-spacing:.05em; }
+  table { border-collapse:collapse; width:100%; font-size:13px; } td { padding:4px 6px; border-bottom:1px solid #eef0f2; vertical-align:top; }
+  .s2 { color:#1a7f37; font-weight:600; } .s4, .s5 { color:#cf222e; font-weight:600; }
+  .card { border-bottom:1px solid #eef0f2; padding:6px 0; font-size:13px; } .new { animation: flash 2.4s ease-out; }
+  @keyframes flash { 0% { background:#fff1a8; } 100% { background:transparent; } }
+  code { font-size:12px; }
+</style></head>
+<body>
+<header><b>Order sync · local mocks</b><span id="modes"></span></header>
+<div class="grid">
+  <section class="tall"><h4>Calls to the 3PL and accounting APIs (newest first)</h4><table id="calls"></table></section>
+  <section><h4>3PL shipments · Accounting invoices</h4><div id="recs"></div></section>
+  <section><h4>Slack #ops</h4><div id="slack"></div></section>
+</div>
+<script>
+let last = '';
+async function refresh() {
+  try {
+    const s = await (await fetch('/admin/state')).json();
+    const sig = JSON.stringify([s.calls.length, s.modes, s.slack.length, s.shipments.length, s.invoices.length]);
+    if (sig !== last) {
+      last = sig;
+      document.getElementById('modes').innerHTML = ['3pl', 'accounting'].map(k => `<span class="pill ${s.modes[k]}">${k === '3pl' ? '3PL' : 'Accounting'}: ${s.modes[k]}</span>`).join(' ');
+      document.getElementById('calls').innerHTML = s.calls.filter(c => ['3pl', 'accounting'].includes(c.svc)).slice(-40).reverse()
+        .map((c, i) => `<tr class="${i === 0 ? 'new' : ''}"><td>${c.at.slice(11, 19)}</td><td class="s${String(c.status)[0]}">${c.status}</td><td>${c.svc === '3pl' ? '3PL' : 'Accounting'}</td><td><code>${c.note}</code></td></tr>`).join('');
+      const byOrder = {};
+      s.shipments.forEach(x => (byOrder[x.order] ||= {}).ship = x.id);
+      s.invoices.forEach(x => (byOrder[x.order] ||= {}).inv = x.id + ' · $' + x.total);
+      document.getElementById('recs').innerHTML = Object.entries(byOrder).map(([o, v]) => `<div class="card"><b>${o}</b> &nbsp; shipment ${v.ship || '<span class=s4>none</span>'} &nbsp; · &nbsp; invoice ${v.inv || '<span class=s4>none</span>'}</div>`).join('') || '<div class="card">none yet</div>';
+      document.getElementById('slack').innerHTML = s.slack.slice().reverse().slice(0, 8).map((m, i) => `<div class="card ${i === 0 ? 'new' : ''}">${m.text.replace(/</g, '&lt;')}</div>`).join('') || '<div class="card">no messages</div>';
+    }
+  } catch (e) {}
+  setTimeout(refresh, 500);
+}
+refresh();
+</script>
+</body></html>

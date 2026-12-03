@@ -1,0 +1,605 @@
+{
+  "id": "PagosPdfProd0001",
+  "name": "Pagos PDF -> Google Sheets (PRODUCCIÓN: credencial Google)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "c4401935-bebf-4721-b364-7c822e718ffb",
+      "name": "Recibir PDF (webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "pagos-pdf-prod",
+        "responseMode": "responseNode",
+        "options": {
+          "binaryPropertyName": "data"
+        }
+      },
+      "webhookId": "a948c9cb-7c1c-4e47-9e01-7874e687dbaf"
+    },
+    {
+      "id": "073cea67-6efb-4c74-9421-193b724e3f84",
+      "name": "¿Llegó un PDF?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d0e62f49-2a23-4a4e-a7d7-a2adc744fa9b",
+              "leftValue": "={{ Object.values($binary || {}).some(b => b.mimeType === 'application/pdf' || /\\.pdf$/i.test(b.fileName || '')) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "d86d3cec-7a45-43fe-b4a9-0d3efcb949e7",
+      "name": "Responder 400: falta el PDF",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: \"Mandá el comprobante como archivo PDF (multipart/form-data).\" }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "a10cc703-4221-4bb6-a4b3-dc9f5ac17303",
+      "name": "Leer texto del PDF",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "={{ Object.keys($binary)[0] }}",
+        "options": {}
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "019eb19c-186c-4181-9b5b-a5d4546ea511",
+      "name": "Responder 422: PDF ilegible",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: \"No se pudo abrir el PDF (dañado o con contraseña).\", detalle: $json.error?.message || \"\" }) }}",
+        "options": {
+          "responseCode": 422
+        }
+      }
+    },
+    {
+      "id": "4286725c-cb1f-44e1-80e8-4f4c8a44a461",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        660,
+        -20
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "include": "all",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ef475f58-0b37-42e8-9f01-6f63a4746b7a",
+              "name": "sheetsApi",
+              "value": "https://sheets.googleapis.com/v4",
+              "type": "string"
+            },
+            {
+              "id": "8f7f7179-85f0-47fc-ab96-2790ccbe85f7",
+              "name": "spreadsheetId",
+              "value": "PEGAR-AQUI-EL-ID-DE-LA-PLANILLA",
+              "type": "string"
+            },
+            {
+              "id": "4ac87202-75bd-4af5-af79-f279a3ce7628",
+              "name": "patronReferencia",
+              "value": "AG-\\d{5}",
+              "type": "string"
+            },
+            {
+              "id": "8c7b0461-c2f0-4cd1-b785-adf098fa163e",
+              "name": "toleranciaImporte",
+              "value": 0.01,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8a03ac8e-7017-48e8-b0e6-9465b4f9994a",
+      "name": "Sheets: leer Referencias",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -20
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config').first().json.sheetsApi }}/spreadsheets/{{ $('Config').first().json.spreadsheetId }}/values/{{ encodeURIComponent('Referencias!A:E') }}",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api"
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSheetsOAuth2001",
+          "name": "Google Sheets account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "a41e7baf-e739-4a33-a01d-97d8a4b26b0a",
+      "name": "Sheets: leer Pagos ya cargados",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -20
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config').first().json.sheetsApi }}/spreadsheets/{{ $('Config').first().json.spreadsheetId }}/values/{{ encodeURIComponent('Pagos!A:I') }}",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api"
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSheetsOAuth2001",
+          "name": "Google Sheets account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "7b580ff3-c6e6-4f5c-b36f-f3f5949bd30b",
+      "name": "Sheets: leer Revisión",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        -20
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config').first().json.sheetsApi }}/spreadsheets/{{ $('Config').first().json.spreadsheetId }}/values/{{ encodeURIComponent('Revisión!A:G') }}",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api"
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSheetsOAuth2001",
+          "name": "Google Sheets account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "179f281e-9b1c-4eff-b510-de2285c482fa",
+      "name": "Interpretar tabla y cruzar con Referencias",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -20
+      ],
+      "parameters": {
+        "jsCode": "// 1) Texto del PDF -> filas de pago.  2) Cada fila se cruza con la hoja Referencias\n// (los valores que ya calcularon sus fórmulas).  3) Sale una lista para \"Pagos\" y otra para \"Revisión\".\nconst cfg = $('Config').first().json;\nconst pdf = $('Leer texto del PDF').first().json;\nconst bin = Object.values($('Recibir PDF (webhook)').first().binary || {})[0] || {};\nconst archivo = bin.fileName || 'comprobante.pdf';\nconst hoy = $now.setZone('America/Mexico_City').toFormat('yyyy-MM-dd HH:mm');\nconst rows = v => (v.values || []).slice(1);\nconst norm = s => String(s || '').trim().toUpperCase();\nconst num = s => Number(String(s).replace(/[$,\\s]/g, ''));\n\nconst refs = {};\nfor (const r of rows($('Sheets: leer Referencias').first().json)) {\n  const k = norm(r[0]); if (!k) continue;\n  (refs[k] ||= []).push({ ref: k, cliente: r[1], rfc: r[2], esperado: num(r[3]), concepto: r[4] });\n}\nconst yaCargadas = new Set([...rows($('Sheets: leer Pagos ya cargados').first().json).map(r => norm(r[5])),\n                            ...rows($('Sheets: leer Revisión').first().json).map(r => norm(r[3]))]);\n\n// Una línea de la tabla:  fecha  referencia  clave de rastreo  ordenante  RFC  importe\nconst LINEA = /^(\\d{2}\\/\\d{2}\\/\\d{4})\\s+(.+?)\\s+([A-Z0-9]{18,30})\\s+(.+?)\\s+([A-ZÑ&]{3,4}\\d{6}[A-Z0-9]{3})\\s+\\$?\\s?([\\d,]+\\.\\d{2})$/;\nconst patron = new RegExp('^' + cfg.patronReferencia + '$');\nconst texto = String(pdf.text || '');\nconst movimientos = texto.split(/\\r?\\n/).map(l => l.trim()).map(l => l.match(LINEA)).filter(Boolean)\n  .map(m => ({ fecha: m[1], ref: norm(m[2]), clave: m[3], ordenante: m[4], rfc: m[5], importe: num(m[6]) }));\n\nconst pagos = [], revision = [], detalle = [];\nconst aRevision = (m, motivo) => { revision.push([m.fecha || '', \"'\" + (m.ref || ''), m.importe ?? '', \"'\" + (m.clave || ''), motivo, archivo, hoy]); detalle.push({ ...m, resultado: 'revisión', motivo }); };\n\nif (!texto.replace(/\\s/g, '')) aRevision({}, 'PDF sin texto (escaneado): requiere OCR o carga manual');\nelse if (!movimientos.length) aRevision({}, 'No se reconoció la tabla de pagos en el PDF');\n\nfor (const m of movimientos) {\n  if (yaCargadas.has(norm(m.clave))) { detalle.push({ ...m, resultado: 'duplicado', motivo: 'clave de rastreo ya registrada' }); continue; }\n  yaCargadas.add(norm(m.clave));\n  if (!patron.test(m.ref)) { aRevision(m, 'Sin referencia válida en el pago'); continue; }\n  const hit = refs[m.ref] || [];\n  if (hit.length === 0) { aRevision(m, 'Referencia no encontrada en la hoja Referencias'); continue; }\n  if (hit.length > 1) { aRevision(m, 'Referencia repetida en la hoja Referencias'); continue; }\n  const r = hit[0];\n  if (Math.abs(r.esperado - m.importe) > cfg.toleranciaImporte) { aRevision(m, 'Importe distinto: esperado ' + r.esperado.toFixed(2)); continue; }\n  pagos.push([m.fecha, \"'\" + m.ref, r.cliente, r.rfc, m.importe, \"'\" + m.clave, r.concepto, archivo, hoy]);\n  detalle.push({ ...m, resultado: 'cargado', cliente: r.cliente });\n}\nconst resumen = { archivo, movimientos_en_pdf: movimientos.length, cargados: pagos.length, a_revision: revision.length,\n  duplicados_ignorados: detalle.filter(d => d.resultado === 'duplicado').length, detalle };\nreturn [{ json: { pagos, revision, resumen } }];"
+      }
+    },
+    {
+      "id": "cf28ad6f-d626-4677-bd1f-fd69d683c10a",
+      "name": "¿Hay pagos para cargar?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        -20
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2b8fa687-9838-4c3f-8dfb-e3250fd0e82e",
+              "leftValue": "={{ $json.pagos.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "d6b08243-5fba-4371-b6ea-ae0de077849e",
+      "name": "Sheets: agregar filas a Pagos",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        -120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.sheetsApi }}/spreadsheets/{{ $('Config').first().json.spreadsheetId }}/values/{{ encodeURIComponent('Pagos!A1') }}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: $('Interpretar tabla y cruzar con Referencias').first().json.pagos }) }}"
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSheetsOAuth2001",
+          "name": "Google Sheets account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "7b0379bb-0cc7-4897-ac90-c7dc378f0f4f",
+      "name": "¿Hay filas para revisar?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        -20
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c790f596-4d56-4ad2-82ce-3307c4d7c9e5",
+              "leftValue": "={{ $('Interpretar tabla y cruzar con Referencias').first().json.revision.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "f8a0c492-498a-408e-a868-27abd761a23b",
+      "name": "Sheets: agregar filas a Revisión",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        -120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.sheetsApi }}/spreadsheets/{{ $('Config').first().json.spreadsheetId }}/values/{{ encodeURIComponent('Revisión!A1') }}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS",
+        "options": {
+          "timeout": 5000
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: $('Interpretar tabla y cruzar con Referencias').first().json.revision }) }}"
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSheetsOAuth2001",
+          "name": "Google Sheets account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "308c797d-c306-484d-be26-22ac9651f60e",
+      "name": "Responder resumen",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2640,
+        -20
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($('Interpretar tabla y cruzar con Referencias').first().json.resumen) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "be817677-ae31-4837-876d-8d0d403e1a2e",
+      "name": "Note 0030",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -360
+      ],
+      "parameters": {
+        "content": "## PDF de pagos -> Google Sheets\n1. Llega el PDF (webhook; en producción también Gmail o una carpeta de Drive).\n2. Se lee el texto y cada renglón de la tabla se vuelve un pago.\n3. Se cruza con **Referencias** (valores ya calculados por las fórmulas).\n4. Coincide referencia + importe -> **Pagos**. Todo lo demás -> **Revisión** con el motivo.\n5. La clave de rastreo evita cargar dos veces el mismo pago.",
+        "width": 560,
+        "height": 260,
+        "color": 4
+      }
+    },
+    {
+      "id": "820bf8f5-d304-4982-bab1-e67429325227",
+      "name": "Note 42b7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1720,
+        180
+      ],
+      "parameters": {
+        "content": "### Revisión: nunca se pierde un pago\n- sin referencia\n- referencia que no está en la hoja\n- importe distinto al esperado\n- PDF escaneado (sin texto): OCR o carga manual",
+        "width": 360,
+        "height": 190,
+        "color": 3
+      }
+    }
+  ],
+  "connections": {
+    "Recibir PDF (webhook)": {
+      "main": [
+        [
+          {
+            "node": "¿Llegó un PDF?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Llegó un PDF?": {
+      "main": [
+        [
+          {
+            "node": "Leer texto del PDF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder 400: falta el PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer texto del PDF": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder 422: PDF ilegible",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Sheets: leer Referencias",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets: leer Referencias": {
+      "main": [
+        [
+          {
+            "node": "Sheets: leer Pagos ya cargados",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets: leer Pagos ya cargados": {
+      "main": [
+        [
+          {
+            "node": "Sheets: leer Revisión",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets: leer Revisión": {
+      "main": [
+        [
+          {
+            "node": "Interpretar tabla y cruzar con Referencias",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Interpretar tabla y cruzar con Referencias": {
+      "main": [
+        [
+          {
+            "node": "¿Hay pagos para cargar?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Hay pagos para cargar?": {
+      "main": [
+        [
+          {
+            "node": "Sheets: agregar filas a Pagos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "¿Hay filas para revisar?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets: agregar filas a Pagos": {
+      "main": [
+        [
+          {
+            "node": "¿Hay filas para revisar?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Hay filas para revisar?": {
+      "main": [
+        [
+          {
+            "node": "Sheets: agregar filas a Revisión",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder resumen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets: agregar filas a Revisión": {
+      "main": [
+        [
+          {
+            "node": "Responder resumen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

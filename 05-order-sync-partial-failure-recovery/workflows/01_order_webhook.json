@@ -1,0 +1,351 @@
+{
+  "id": "OrderWebhook0001",
+  "name": "Orders: Shopify webhook -> verify, dedupe, ack fast -> run steps",
+  "active": false,
+  "nodes": [
+    {
+      "id": "6f778e55-3986-4982-8b4e-a4aec1b3df27",
+      "name": "Shopify: orders/create (webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shopify-orders",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "webhookId": "f26e12ca-910b-4df4-98c7-1c17a7f8310f"
+    },
+    {
+      "id": "c93888ce-f6ff-45f9-95f1-6d8d393bb83e",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "include": "all",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "24f28e7d-4202-495e-9aea-0ee4f5457019",
+              "name": "shopifyWebhookSecret",
+              "value": "shpss_demo_webhook_secret_not_real",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "71e563d1-f7a2-4967-80a7-9ab49b3e533f",
+      "name": "Verify Shopify HMAC",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Shopify signs the raw body: base64(HMAC-SHA256(rawBody, secret)). Compare in constant time.\nconst crypto = require('crypto');\nconst item = $input.first().json;\nconst raw = await this.helpers.getBinaryDataBuffer(0, 'data');\nconst given = String(item.headers['x-shopify-hmac-sha256'] || '');\nconst expected = crypto.createHmac('sha256', item.shopifyWebhookSecret).update(raw).digest('base64');\nconst valid = given.length === expected.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected));\nconst o = item.body || {};\nreturn [{ json: { valid, order_id: o.id, order_name: o.name, webhook_id: item.headers['x-shopify-webhook-id'] || null, payload: o } }];"
+      }
+    },
+    {
+      "id": "e0ac1823-1cd7-4020-b034-784f779cc2af",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8ddea990-d08c-4bf5-86c0-bfa723b23a20",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "79477896-c4e7-4efe-a29d-3247f64d8d30",
+      "name": "Respond 401: bad signature",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: \"invalid signature\" }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "e50241a4-ba89-44c1-97cd-c6aa27262504",
+      "name": "Claim order id (idempotent insert)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        880,
+        -20
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Shopify retries webhooks and can send the same order twice: the first copy wins.\nWITH ins AS (\n  INSERT INTO orders.sync (order_id, order_name, webhook_id, payload)\n  VALUES ($1, $2, $3, $4::jsonb)\n  ON CONFLICT (order_id) DO NOTHING\n  RETURNING order_id\n)\nSELECT EXISTS (SELECT 1 FROM ins) AS first_delivery, $1::bigint AS order_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.order_id, $json.order_name, $json.webhook_id, JSON.stringify($json.payload)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      }
+    },
+    {
+      "id": "e3dbce59-af89-41b9-be03-36aa977553ab",
+      "name": "First delivery?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        -20
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "faf70c8a-c437-4ae6-bb65-69cb4da60c91",
+              "leftValue": "={{ $json.first_delivery }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "17084e3a-367e-4676-87a6-66ae535f7bb2",
+      "name": "Respond 200: already received",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        180
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"duplicate\", order_id: $json.order_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "e662c1e8-a5bf-4fbe-9129-8cec20fb5143",
+      "name": "Respond 200 to Shopify (ack fast)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        -120
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"accepted\", order_id: $json.order_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "872ef258-8c8b-4bd7-852c-b323e975da2d",
+      "name": "Run order steps (sub-workflow)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1540,
+        -120
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "OrderSteps000001",
+          "mode": "id"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "e455b380-c1eb-427a-813d-a936aabdf1a9",
+      "name": "Note 7bde",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -340
+      ],
+      "parameters": {
+        "content": "## Order sync, entry point\n- Verifies the Shopify HMAC on the raw body.\n- Claims the order id in Postgres: re-deliveries are answered 200 and ignored.\n- Answers Shopify right away (it gives up after 5 s), then runs the steps.\n- The steps live in a sub-workflow so the replay job reuses them.",
+        "width": 520,
+        "height": 230,
+        "color": 4
+      }
+    }
+  ],
+  "connections": {
+    "Shopify: orders/create (webhook)": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Verify Shopify HMAC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Shopify HMAC": {
+      "main": [
+        [
+          {
+            "node": "Signature valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valid?": {
+      "main": [
+        [
+          {
+            "node": "Claim order id (idempotent insert)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401: bad signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim order id (idempotent insert)": {
+      "main": [
+        [
+          {
+            "node": "First delivery?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First delivery?": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 to Shopify (ack fast)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 200: already received",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 200 to Shopify (ack fast)": {
+      "main": [
+        [
+          {
+            "node": "Run order steps (sub-workflow)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "errorWorkflow": "OpsErrorAlert001"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

@@ -1,0 +1,133 @@
+{
+  "id": "OrderReplay00001",
+  "name": "Orders: retry parked orders (every 10 min)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "3ad2751f-8d90-45f4-bf10-7038a4d6f7a9",
+      "name": "Every 10 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "b162640c-a39f-4c2a-9162-2492e0abfdbe",
+      "name": "Ops: run replay now (webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        180
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "orders-replay",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "fca748d6-4e89-4baf-b74b-b25adf2d7140"
+    },
+    {
+      "id": "f6a20ca2-97d4-4de4-8a64-8171eee08829",
+      "name": "Find parked orders",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        80
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT order_id FROM orders.sync WHERE status = 'parked' ORDER BY order_id LIMIT 50;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "PgLocalDemo00001",
+          "name": "Postgres (local demo)"
+        }
+      }
+    },
+    {
+      "id": "7750fd35-1bca-49b4-a89a-a4338340e508",
+      "name": "Run order steps (sub-workflow)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        480,
+        80
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "OrderSteps000001",
+          "mode": "id"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every 10 minutes": {
+      "main": [
+        [
+          {
+            "node": "Find parked orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ops: run replay now (webhook)": {
+      "main": [
+        [
+          {
+            "node": "Find parked orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find parked orders": {
+      "main": [
+        [
+          {
+            "node": "Run order steps (sub-workflow)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "errorWorkflow": "OpsErrorAlert001"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

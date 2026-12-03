@@ -8,6 +8,8 @@
 //   /fsm/...                                    Field-service CRM (ServiceTitan-style, sample 03)
 //   /twilio/2010-04-01/Accounts/<sid>/Messages.json   Twilio SMS
 //   /slack/webhook                              Slack incoming webhook
+//   /sheets/v4/spreadsheets/<id>/values/<range>[:append]   Google Sheets API v4 values (sample 04)
+//   /3pl/shipments, /accounting/invoices        3PL + accounting APIs with Idempotency-Key (sample 05)
 //   /admin/mode?svc=crm&mode=down|ok|flaky      Inject failures
 //   /admin/state, /admin/reset                  Inspect / reset everything
 //   /ui/booking.html, /ui/phone.html, /ui/log.html   Demo screens used in the videos
@@ -23,7 +25,7 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 let S;
 function reset() {
   S = {
-    modes: { crm: 'ok', enrich: 'ok', hubspot: 'ok', fsm: 'ok', twilio: 'ok', telegram: 'ok' },
+    modes: { crm: 'ok', enrich: 'ok', hubspot: 'ok', fsm: 'ok', twilio: 'ok', telegram: 'ok', sheets: 'ok', '3pl': 'ok', accounting: 'ok' },
     flakyCounters: {},
     calls: [],                       // every request, for the log screen
     telegram: [],                    // {chat_id, from:'bot'|'user', text, at}
@@ -31,6 +33,21 @@ function reset() {
     crm: [], dlqHits: 0,
     fsm: { customers: [{ id: 'C-1001', name: 'Dana Whitfield', phone: '+15125550142', address: '88 Elm St' }], leads: [], seq: 7001 },
     sms: [], slack: [], updateSeq: 900000,
+    sheets: {
+      // Valores que ya calcularon las fórmulas de la hoja (la API devuelve FORMATTED_VALUE por defecto).
+      Referencias: [['Referencia', 'Cliente', 'RFC', 'Importe esperado', 'Concepto'],
+        ['AG-00042', 'Abarrotes La Palma', 'ALP980714MM2', '3480.50', 'Factura F-1042'],
+        ['AG-00412', 'Distribuidora El Sauz', 'DES150310K21', '48720.00', 'Factura F-1412'],
+        ['AG-00413', 'Comercial Tequilera del Bajío', 'CTB091122QP4', '15080.00', 'Factura F-1413'],
+        ['AG-00415', 'Vinos y Licores Roma', 'VLR120405AB9', '12500.00', 'Factura F-1415'],
+        ['AG-00418', 'Exportadora Agave Los Altos', 'EAA101010T55', '96315.75', 'Factura F-1418'],
+        ['AG-00420', 'Bar La Cantinita', 'BLC190921RT3', '7830.00', 'Factura F-1420'],
+        ['AG-00421', 'Hotel Hacienda Azul', 'HHA140611KL8', '18560.00', 'Factura F-1421'],
+        ['AG-00423', 'Minisuper Don Chuy', 'MDC200115P90', '2175.40', 'Factura F-1423']],
+      Pagos: [['Fecha de pago', 'Referencia', 'Cliente', 'RFC', 'Importe', 'Clave de rastreo', 'Concepto', 'Archivo', 'Cargado el']],
+      'Revisión': [['Fecha de pago', 'Referencia', 'Importe', 'Clave de rastreo', 'Motivo', 'Archivo', 'Detectado el']],
+    },
+    shipments: [], invoices: [], idem: {}, slowOnce: {},
   };
 }
 reset();
@@ -223,6 +240,45 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { n8n: r.status });
     }
     if (p === '/ui-api/sms') return send(res, 200, S.sms);
+
+    // ---------- Google Sheets API v4 (values) ----------
+    if (p.startsWith('/sheets/v4/spreadsheets/')) {
+      if (!String(req.headers.authorization || '').startsWith('Bearer ')) { log('sheets', M, p, 401, 'missing bearer'); return send(res, 401, { error: { code: 401, message: 'Request is missing required authentication credential.', status: 'UNAUTHENTICATED' } }); }
+      if (await failure('sheets', p, res, p, M)) return;
+      const m = decodeURIComponent(p).match(/^\/sheets\/v4\/spreadsheets\/([^/]+)\/values\/(.+?)(:append)?$/);
+      if (!m) return send(res, 404, { error: { code: 404, message: 'not found' } });
+      const tab = m[2].split('!')[0].replace(/^'|'$/g, '');
+      if (!S.sheets[tab]) { log('sheets', M, p, 400, 'no tab ' + tab); return send(res, 400, { error: { code: 400, message: 'Unable to parse range: ' + m[2], status: 'INVALID_ARGUMENT' } }); }
+      if (m[3] && M === 'POST') {
+        const rows = (b.values || []).map(r => r.map(v => (typeof v === 'string' && v.startsWith("'")) ? v.slice(1) : v));
+        const start = S.sheets[tab].length + 1;
+        S.sheets[tab].push(...rows);
+        log('sheets', M, `${tab}!append`, 200, `${rows.length} row(s)`);
+        return send(res, 200, { spreadsheetId: m[1], tableRange: `${tab}!A1`, updates: { spreadsheetId: m[1], updatedRange: `${tab}!A${start}:I${start + rows.length - 1}`, updatedRows: rows.length } });
+      }
+      log('sheets', M, `${tab}!read`, 200, `${S.sheets[tab].length} row(s)`);
+      return send(res, 200, { range: `${tab}!A1:Z1000`, majorDimension: 'ROWS', values: S.sheets[tab] });
+    }
+
+    // ---------- 3PL + accounting (sample 05): Idempotency-Key, 429/503 injection, commit-then-timeout ----------
+    const idemApi = async (svc, list, prefix, make) => {
+      const key = req.headers['idempotency-key'];
+      if (!String(req.headers.authorization || '').startsWith('Bearer ')) { log(svc, M, p, 401, 'missing bearer'); return send(res, 401, { error: 'unauthorized' }); }
+      if (!key) { log(svc, M, p, 400, 'no Idempotency-Key'); return send(res, 400, { error: 'Idempotency-Key header required' }); }
+      if (await failure(svc, key, res, p, M)) return;
+      if (S.idem[svc + key]) { log(svc, M, p, 200, `replayed ${S.idem[svc + key].id} (same key)`); return send(res, 200, { ...S.idem[svc + key], idempotent_replay: true }); }
+      const rec = { id: prefix + (1000 + list.length + 1), ...make(), created_at: now() };
+      list.push(rec); S.idem[svc + key] = rec;
+      if (S.modes[svc] === 'commit-then-timeout' && !S.slowOnce[svc + key]) {
+        S.slowOnce[svc + key] = 1; log(svc, M, p, 201, `created ${rec.id}, response delayed 6 s`);
+        await new Promise(r => setTimeout(r, 6000));
+        return send(res, 201, rec);
+      }
+      log(svc, M, p, 201, `created ${rec.id}`);
+      return send(res, 201, rec);
+    };
+    if (p === '/3pl/shipments' && M === 'POST') return idemApi('3pl', S.shipments, 'SHP-', () => ({ order: b.order_ref, items: (b.items || []).length, ship_to: b.ship_to && b.ship_to.city }));
+    if (p === '/accounting/invoices' && M === 'POST') return idemApi('accounting', S.invoices, 'INV-', () => ({ order: b.reference, total: b.total, customer: b.customer && b.customer.email }));
 
     // ---------- Slack ----------
     if (p === '/slack/webhook' && M === 'POST') {

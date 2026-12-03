@@ -13,6 +13,10 @@ const CRED = {
   hubspot: { id: 'HubspotMock00001', name: 'HubSpot private app token (mock)' },
   crm: { id: 'CrmApiKeyMock001', name: 'CRM API key (mock)' },
   twilio: { id: 'TwilioMock000001', name: 'Twilio account SID + token (mock)' },
+  sheets: { id: 'GSheetsBearer001', name: 'Google Sheets bearer (mock)' },
+  gsheets: { id: 'GSheetsOAuth2001', name: 'Google Sheets account' },
+  tpl: { id: 'TplApiKeyMock001', name: '3PL API key (mock)' },
+  acct: { id: 'AcctApiKeyMock01', name: 'Accounting API key (mock)' },
 };
 const ERROR_WF = 'OpsErrorAlert001';
 
@@ -50,14 +54,17 @@ const ifBool = (expr) => ({ type: 'n8n-nodes-base.if', v: 2.2, p: {
     conditions: [{ id: crypto.randomUUID(), leftValue: expr, rightValue: '', operator: { type: 'boolean', operation: 'true', singleValue: true } }], combinator: 'and' },
   looseTypeValidation: true, options: {} } });
 const retry = (n = 3, wait = 1000) => ({ retryOnFail: true, maxTries: n, waitBetweenTries: wait });
-function http({ method = 'POST', url, auth, json, form, query, timeout = 5000 }) {
+function http({ method = 'POST', url, auth, json, form, query, headers, timeout = 5000 }) {
   const p = { method, url, options: { timeout } };
-  if (auth === 'hubspot' || auth === 'crm') { p.authentication = 'genericCredentialType'; p.genericAuthType = 'httpHeaderAuth'; }
+  if (['hubspot', 'crm', 'sheets', 'tpl', 'acct'].includes(auth)) { p.authentication = 'genericCredentialType'; p.genericAuthType = 'httpHeaderAuth'; }
+  if (auth === 'gsheets') { p.authentication = 'predefinedCredentialType'; p.nodeCredentialType = 'googleSheetsOAuth2Api'; }
+  if (headers) { p.sendHeaders = true; p.headerParameters = { parameters: Object.entries(headers).map(([name, value]) => ({ name, value })) }; }
   if (auth === 'twilio') { p.authentication = 'genericCredentialType'; p.genericAuthType = 'httpBasicAuth'; }
   if (json) { p.sendBody = true; p.specifyBody = 'json'; p.jsonBody = json; }
   if (form) { p.sendBody = true; p.contentType = 'form-urlencoded'; p.bodyParameters = { parameters: Object.entries(form).map(([name, value]) => ({ name, value })) }; }
   if (query) { p.sendQuery = true; p.queryParameters = { parameters: Object.entries(query).map(([name, value]) => ({ name, value })) }; }
-  const credentials = auth === 'hubspot' ? { httpHeaderAuth: CRED.hubspot } : auth === 'crm' ? { httpHeaderAuth: CRED.crm } : auth === 'twilio' ? { httpBasicAuth: CRED.twilio } : undefined;
+  const credentials = ['sheets', 'tpl', 'acct'].includes(auth) ? { httpHeaderAuth: CRED[auth] } : auth === 'gsheets' ? { googleSheetsOAuth2Api: CRED.gsheets } :
+    auth === 'hubspot' ? { httpHeaderAuth: CRED.hubspot } : auth === 'crm' ? { httpHeaderAuth: CRED.crm } : auth === 'twilio' ? { httpBasicAuth: CRED.twilio } : undefined;
   return { type: 'n8n-nodes-base.httpRequest', v: 4.2, p, extra: credentials ? { credentials } : {} };
 }
 function put(w, name, spec, pos, extra = {}) { return w.add(name, spec.type, spec.v, spec.p, pos, { ...(spec.extra || {}), ...extra }); }
@@ -524,6 +531,204 @@ return [{ json: { text } }];`), [660, 80]);
   return w.json();
 }
 
+// ======================================================================
+// 04  PDF de pagos -> cruce con Referencias -> Google Sheets (Pagos / Revisión)
+// ======================================================================
+function pagosPdf(prod = false) {
+  const w = W(prod ? 'PagosPdfProd0001' : 'PagosPdfSheets01', prod ? 'Pagos PDF -> Google Sheets (PRODUCCIÓN: credencial Google)' : 'Pagos PDF -> Google Sheets (cruce con Referencias)', ['sample', 'pdf']);
+  const SH = prod ? 'gsheets' : 'sheets';
+  put(w, 'Recibir PDF (webhook)', { ...webhook('pagos-pdf', 'responseNode'), p: { httpMethod: 'POST', path: prod ? 'pagos-pdf-prod' : 'pagos-pdf', responseMode: 'responseNode', options: { binaryPropertyName: 'data' } } }, [0, 0]);
+  put(w, '¿Llegó un PDF?', ifBool("={{ Object.values($binary || {}).some(b => b.mimeType === 'application/pdf' || /\\.pdf$/i.test(b.fileName || '')) }}"), [220, 0]);
+  put(w, 'Responder 400: falta el PDF', respond(400, '={{ JSON.stringify({ error: "Mandá el comprobante como archivo PDF (multipart/form-data)." }) }}'), [440, 200]);
+  put(w, 'Leer texto del PDF', { type: 'n8n-nodes-base.extractFromFile', v: 1, p: { operation: 'pdf', binaryPropertyName: '={{ Object.keys($binary)[0] }}', options: {} } }, [440, 0], { onError: 'continueErrorOutput' });
+  put(w, 'Responder 422: PDF ilegible', respond(422, '={{ JSON.stringify({ error: "No se pudo abrir el PDF (dañado o con contraseña).", detalle: $json.error?.message || "" }) }}'), [660, 200]);
+  put(w, 'Config', setFields({
+    sheetsApi: prod ? 'https://sheets.googleapis.com/v4' : `${MOCK}/sheets/v4`,
+    spreadsheetId: prod ? 'PEGAR-AQUI-EL-ID-DE-LA-PLANILLA' : 'DEMO-SPREADSHEET-ID',
+    patronReferencia: 'AG-\\d{5}',
+    toleranciaImporte: 0.01,
+  }), [660, -20]);
+  const R = (tab, range) => `={{ $('Config').first().json.sheetsApi }}/spreadsheets/{{ $('Config').first().json.spreadsheetId }}/values/{{ encodeURIComponent('${tab}!${range}') }}`;
+  put(w, 'Sheets: leer Referencias', http({ method: 'GET', url: R('Referencias', 'A:E'), auth: SH }), [880, -20], retry(3, 2000));
+  put(w, 'Sheets: leer Pagos ya cargados', http({ method: 'GET', url: R('Pagos', 'A:I'), auth: SH }), [1100, -20], retry(3, 2000));
+  put(w, 'Sheets: leer Revisión', http({ method: 'GET', url: R('Revisión', 'A:G'), auth: SH }), [1320, -20], retry(3, 2000));
+  put(w, 'Interpretar tabla y cruzar con Referencias', code(String.raw`
+// 1) Texto del PDF -> filas de pago.  2) Cada fila se cruza con la hoja Referencias
+// (los valores que ya calcularon sus fórmulas).  3) Sale una lista para "Pagos" y otra para "Revisión".
+const cfg = $('Config').first().json;
+const pdf = $('Leer texto del PDF').first().json;
+const bin = Object.values($('Recibir PDF (webhook)').first().binary || {})[0] || {};
+const archivo = bin.fileName || 'comprobante.pdf';
+const hoy = $now.setZone('America/Mexico_City').toFormat('yyyy-MM-dd HH:mm');
+const rows = v => (v.values || []).slice(1);
+const norm = s => String(s || '').trim().toUpperCase();
+const num = s => Number(String(s).replace(/[$,\s]/g, ''));
+
+const refs = {};
+for (const r of rows($('Sheets: leer Referencias').first().json)) {
+  const k = norm(r[0]); if (!k) continue;
+  (refs[k] ||= []).push({ ref: k, cliente: r[1], rfc: r[2], esperado: num(r[3]), concepto: r[4] });
+}
+const yaCargadas = new Set([...rows($('Sheets: leer Pagos ya cargados').first().json).map(r => norm(r[5])),
+                            ...rows($('Sheets: leer Revisión').first().json).map(r => norm(r[3]))]);
+
+// Una línea de la tabla:  fecha  referencia  clave de rastreo  ordenante  RFC  importe
+const LINEA = /^(\d{2}\/\d{2}\/\d{4})\s+(.+?)\s+([A-Z0-9]{18,30})\s+(.+?)\s+([A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3})\s+\$?\s?([\d,]+\.\d{2})$/;
+const patron = new RegExp('^' + cfg.patronReferencia + '$');
+const texto = String(pdf.text || '');
+const movimientos = texto.split(/\r?\n/).map(l => l.trim()).map(l => l.match(LINEA)).filter(Boolean)
+  .map(m => ({ fecha: m[1], ref: norm(m[2]), clave: m[3], ordenante: m[4], rfc: m[5], importe: num(m[6]) }));
+
+const pagos = [], revision = [], detalle = [];
+const aRevision = (m, motivo) => { revision.push([m.fecha || '', "'" + (m.ref || ''), m.importe ?? '', "'" + (m.clave || ''), motivo, archivo, hoy]); detalle.push({ ...m, resultado: 'revisión', motivo }); };
+
+if (!texto.replace(/\s/g, '')) aRevision({}, 'PDF sin texto (escaneado): requiere OCR o carga manual');
+else if (!movimientos.length) aRevision({}, 'No se reconoció la tabla de pagos en el PDF');
+
+for (const m of movimientos) {
+  if (yaCargadas.has(norm(m.clave))) { detalle.push({ ...m, resultado: 'duplicado', motivo: 'clave de rastreo ya registrada' }); continue; }
+  yaCargadas.add(norm(m.clave));
+  if (!patron.test(m.ref)) { aRevision(m, 'Sin referencia válida en el pago'); continue; }
+  const hit = refs[m.ref] || [];
+  if (hit.length === 0) { aRevision(m, 'Referencia no encontrada en la hoja Referencias'); continue; }
+  if (hit.length > 1) { aRevision(m, 'Referencia repetida en la hoja Referencias'); continue; }
+  const r = hit[0];
+  if (Math.abs(r.esperado - m.importe) > cfg.toleranciaImporte) { aRevision(m, 'Importe distinto: esperado ' + r.esperado.toFixed(2)); continue; }
+  pagos.push([m.fecha, "'" + m.ref, r.cliente, r.rfc, m.importe, "'" + m.clave, r.concepto, archivo, hoy]);
+  detalle.push({ ...m, resultado: 'cargado', cliente: r.cliente });
+}
+const resumen = { archivo, movimientos_en_pdf: movimientos.length, cargados: pagos.length, a_revision: revision.length,
+  duplicados_ignorados: detalle.filter(d => d.resultado === 'duplicado').length, detalle };
+return [{ json: { pagos, revision, resumen } }];`), [1540, -20]);
+  put(w, '¿Hay pagos para cargar?', ifBool('={{ $json.pagos.length > 0 }}'), [1760, -20]);
+  const A = (tab) => `={{ $('Config').first().json.sheetsApi }}/spreadsheets/{{ $('Config').first().json.spreadsheetId }}/values/{{ encodeURIComponent('${tab}!A1') }}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+  put(w, 'Sheets: agregar filas a Pagos', http({ url: A('Pagos'), auth: SH, json: "={{ JSON.stringify({ values: $('Interpretar tabla y cruzar con Referencias').first().json.pagos }) }}" }), [1980, -120], retry(3, 2000));
+  put(w, '¿Hay filas para revisar?', ifBool("={{ $('Interpretar tabla y cruzar con Referencias').first().json.revision.length > 0 }}"), [2200, -20]);
+  put(w, 'Sheets: agregar filas a Revisión', http({ url: A('Revisión'), auth: SH, json: "={{ JSON.stringify({ values: $('Interpretar tabla y cruzar con Referencias').first().json.revision }) }}" }), [2420, -120], retry(3, 2000));
+  put(w, 'Responder resumen', respond(200, "={{ JSON.stringify($('Interpretar tabla y cruzar con Referencias').first().json.resumen) }}"), [2640, -20]);
+  sticky(w, '## PDF de pagos -> Google Sheets\n1. Llega el PDF (webhook; en producción también Gmail o una carpeta de Drive).\n2. Se lee el texto y cada renglón de la tabla se vuelve un pago.\n3. Se cruza con **Referencias** (valores ya calculados por las fórmulas).\n4. Coincide referencia + importe -> **Pagos**. Todo lo demás -> **Revisión** con el motivo.\n5. La clave de rastreo evita cargar dos veces el mismo pago.', [-40, -360], 560, 260, 4);
+  sticky(w, '### Revisión: nunca se pierde un pago\n- sin referencia\n- referencia que no está en la hoja\n- importe distinto al esperado\n- PDF escaneado (sin texto): OCR o carga manual', [1720, 180], 360, 190, 3);
+  const L = (a, b, o) => w.link(a, b, o);
+  L('Recibir PDF (webhook)', '¿Llegó un PDF?'); L('¿Llegó un PDF?', 'Leer texto del PDF', 0); L('¿Llegó un PDF?', 'Responder 400: falta el PDF', 1);
+  L('Leer texto del PDF', 'Config', 0); L('Leer texto del PDF', 'Responder 422: PDF ilegible', 1);
+  L('Config', 'Sheets: leer Referencias'); L('Sheets: leer Referencias', 'Sheets: leer Pagos ya cargados'); L('Sheets: leer Pagos ya cargados', 'Sheets: leer Revisión');
+  L('Sheets: leer Revisión', 'Interpretar tabla y cruzar con Referencias'); L('Interpretar tabla y cruzar con Referencias', '¿Hay pagos para cargar?');
+  L('¿Hay pagos para cargar?', 'Sheets: agregar filas a Pagos', 0); L('¿Hay pagos para cargar?', '¿Hay filas para revisar?', 1);
+  L('Sheets: agregar filas a Pagos', '¿Hay filas para revisar?');
+  L('¿Hay filas para revisar?', 'Sheets: agregar filas a Revisión', 0); L('¿Hay filas para revisar?', 'Responder resumen', 1);
+  L('Sheets: agregar filas a Revisión', 'Responder resumen');
+  const j = w.json();
+  if (prod) delete j.settings.errorWorkflow;
+  return j;
+}
+
+// ======================================================================
+// 05  Shopify order -> 3PL shipment + accounting invoice, resumable steps
+// ======================================================================
+const SHOPIFY_SECRET = 'shpss_demo_webhook_secret_not_real';
+function orderWebhook() {
+  const w = W('OrderWebhook0001', 'Orders: Shopify webhook -> verify, dedupe, ack fast -> run steps', ['sample', 'orders']);
+  put(w, 'Shopify: orders/create (webhook)', { ...webhook('shopify-orders', 'responseNode'), p: { httpMethod: 'POST', path: 'shopify-orders', responseMode: 'responseNode', options: { rawBody: true } } }, [0, 0]);
+  put(w, 'Config', setFields({ shopifyWebhookSecret: SHOPIFY_SECRET }), [220, 0]);
+  put(w, 'Verify Shopify HMAC', code(`
+// Shopify signs the raw body: base64(HMAC-SHA256(rawBody, secret)). Compare in constant time.
+const crypto = require('crypto');
+const item = $input.first().json;
+const raw = await this.helpers.getBinaryDataBuffer(0, 'data');
+const given = String(item.headers['x-shopify-hmac-sha256'] || '');
+const expected = crypto.createHmac('sha256', item.shopifyWebhookSecret).update(raw).digest('base64');
+const valid = given.length === expected.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+const o = item.body || {};
+return [{ json: { valid, order_id: o.id, order_name: o.name, webhook_id: item.headers['x-shopify-webhook-id'] || null, payload: o } }];`), [440, 0]);
+  put(w, 'Signature valid?', ifBool('={{ $json.valid }}'), [660, 0]);
+  put(w, 'Respond 401: bad signature', respond(401, '={{ JSON.stringify({ error: "invalid signature" }) }}'), [880, 200]);
+  put(w, 'Claim order id (idempotent insert)', pg(`-- Shopify retries webhooks and can send the same order twice: the first copy wins.
+WITH ins AS (
+  INSERT INTO orders.sync (order_id, order_name, webhook_id, payload)
+  VALUES ($1, $2, $3, $4::jsonb)
+  ON CONFLICT (order_id) DO NOTHING
+  RETURNING order_id
+)
+SELECT EXISTS (SELECT 1 FROM ins) AS first_delivery, $1::bigint AS order_id;`,
+    '={{ [$json.order_id, $json.order_name, $json.webhook_id, JSON.stringify($json.payload)] }}'), [880, -20]);
+  put(w, 'First delivery?', ifBool('={{ $json.first_delivery }}'), [1100, -20]);
+  put(w, 'Respond 200: already received', respond(200, '={{ JSON.stringify({ status: "duplicate", order_id: $json.order_id }) }}'), [1320, 180]);
+  put(w, 'Respond 200 to Shopify (ack fast)', respond(200, '={{ JSON.stringify({ status: "accepted", order_id: $json.order_id }) }}'), [1320, -120]);
+  put(w, 'Run order steps (sub-workflow)', { type: 'n8n-nodes-base.executeWorkflow', v: 1.2, p: { source: 'database', workflowId: { __rl: true, value: 'OrderSteps000001', mode: 'id' }, mode: 'each', options: { waitForSubWorkflow: true } } }, [1540, -120]);
+  sticky(w, '## Order sync, entry point\n- Verifies the Shopify HMAC on the raw body.\n- Claims the order id in Postgres: re-deliveries are answered 200 and ignored.\n- Answers Shopify right away (it gives up after 5 s), then runs the steps.\n- The steps live in a sub-workflow so the replay job reuses them.', [-40, -340], 520, 230, 4);
+  const L = (a, b, o) => w.link(a, b, o);
+  L('Shopify: orders/create (webhook)', 'Config'); L('Config', 'Verify Shopify HMAC'); L('Verify Shopify HMAC', 'Signature valid?');
+  L('Signature valid?', 'Claim order id (idempotent insert)', 0); L('Signature valid?', 'Respond 401: bad signature', 1);
+  L('Claim order id (idempotent insert)', 'First delivery?');
+  L('First delivery?', 'Respond 200 to Shopify (ack fast)', 0); L('First delivery?', 'Respond 200: already received', 1);
+  L('Respond 200 to Shopify (ack fast)', 'Run order steps (sub-workflow)');
+  return w.json();
+}
+
+function orderSteps() {
+  const w = W('OrderSteps000001', 'Orders: steps (3PL shipment + invoice), resumable', ['sample', 'orders']);
+  put(w, 'When called (order_id)', { type: 'n8n-nodes-base.executeWorkflowTrigger', v: 1.1, p: { inputSource: 'passthrough' } }, [0, 0]);
+  put(w, 'Config', setFields({ tplApi: `${MOCK}/3pl`, accountingApi: `${MOCK}/accounting`, slackWebhook: `${MOCK}/slack/webhook`, maxAttempts: 5 }), [200, 0]);
+  put(w, 'Load order state', pg('SELECT * FROM orders.sync WHERE order_id = $1;', "={{ [$('When called (order_id)').first().json.order_id] }}"), [400, 0]);
+  put(w, 'Map order to 3PL + invoice payloads', code(`
+// One place where Shopify fields are mapped. Bad data stops here with a clear message (-> error workflow alert).
+const s = $input.first().json;
+const o = s.payload;
+const addr = o.shipping_address;
+if (!addr || !addr.address1 || !addr.zip) throw new Error('Order ' + o.name + ' has no usable shipping address');
+if (!(o.line_items || []).length) throw new Error('Order ' + o.name + ' has no line items');
+const items = o.line_items.map(li => ({ sku: li.sku, qty: li.quantity, name: li.title }));
+return [{ json: { ...s,
+  shipment: { order_ref: o.name, ship_to: { name: addr.name, address1: addr.address1, city: addr.city, zip: addr.zip, country: addr.country_code }, items, service: 'ground' },
+  invoice: { reference: o.name, customer: { email: o.email, name: addr.name }, currency: o.currency,
+    lines: o.line_items.map(li => ({ sku: li.sku, qty: li.quantity, unit_price: Number(li.price) })), shipping: Number(o.total_shipping_price_set?.shop_money?.amount || 0), total: Number(o.total_price) } } }];`), [600, 0]);
+  put(w, 'Shipment missing?', ifBool('={{ !$json.shipment_id }}'), [800, 0]);
+  const M = "$('Map order to 3PL + invoice payloads').first().json";
+  put(w, '3PL: create shipment (3 tries)', http({ url: "={{ $('Config').first().json.tplApi }}/shipments", auth: 'tpl', timeout: 3000,
+    headers: { 'Idempotency-Key': `={{ 'order-' + ${M}.order_id + '-shipment' }}` }, json: `={{ JSON.stringify(${M}.shipment) }}` }), [1020, -120], { ...retry(3, 1500), onError: 'continueErrorOutput' });
+  put(w, 'Save shipment id', pg("UPDATE orders.sync SET shipment_id = $2, last_error = NULL, updated_at = now() WHERE order_id = $1 RETURNING order_id;", `={{ [${M}.order_id, $json.id] }}`), [1260, -200]);
+  put(w, 'Record 3PL error', pg("UPDATE orders.sync SET last_error = $2, updated_at = now() WHERE order_id = $1 RETURNING order_id;", `={{ [${M}.order_id, '3PL: ' + ($json.error?.message || 'failed').slice(0, 200)] }}`), [1260, -40]);
+  put(w, 'Invoice missing?', ifBool(`={{ !${M}.invoice_id }}`), [1500, 0]);
+  put(w, 'Accounting: create invoice (3 tries)', http({ url: "={{ $('Config').first().json.accountingApi }}/invoices", auth: 'acct', timeout: 3000,
+    headers: { 'Idempotency-Key': `={{ 'order-' + ${M}.order_id + '-invoice' }}` }, json: `={{ JSON.stringify(${M}.invoice) }}` }), [1720, -120], { ...retry(3, 1500), onError: 'continueErrorOutput' });
+  put(w, 'Save invoice id', pg("UPDATE orders.sync SET invoice_id = $2, updated_at = now() WHERE order_id = $1 RETURNING order_id;", `={{ [${M}.order_id, $json.id] }}`), [1960, -200]);
+  put(w, 'Record accounting error', pg("UPDATE orders.sync SET last_error = concat_ws(' | ', last_error, $2::text), updated_at = now() WHERE order_id = $1 RETURNING order_id;", `={{ [${M}.order_id, 'Accounting: ' + ($json.error?.message || 'failed').slice(0, 200)] }}`), [1960, -40]);
+  put(w, 'Finalize status', pg(`UPDATE orders.sync SET
+  attempts = attempts + CASE WHEN shipment_id IS NULL OR invoice_id IS NULL THEN 1 ELSE 0 END,
+  status = CASE WHEN shipment_id IS NOT NULL AND invoice_id IS NOT NULL THEN 'synced'
+                WHEN attempts + 1 >= $2 THEN 'needs_human' ELSE 'parked' END,
+  updated_at = now()
+WHERE order_id = $1
+RETURNING order_id, order_name, status, attempts, shipment_id, invoice_id, last_error;`, `={{ [${M}.order_id, $('Config').first().json.maxAttempts] }}`), [2200, 0]);
+  put(w, 'Still pending?', ifBool("={{ $json.status !== 'synced' }}"), [2420, 0]);
+  put(w, 'Slack: #ops step parked', http({ url: "={{ $('Config').first().json.slackWebhook }}",
+    json: "={{ JSON.stringify({ text: ($json.status === 'needs_human' ? ':sos: Needs a human: ' : ':warning: Parked: ') + 'order ' + $json.order_name + ' | pending: ' + [!$json.shipment_id && '3PL shipment', !$json.invoice_id && 'invoice'].filter(Boolean).join(' + ') + ' | attempt ' + $json.attempts + '/' + $('Config').first().json.maxAttempts + ' | ' + ($json.last_error || '') + ($json.status === 'needs_human' ? '' : ' | auto-retry in 10 min') }) }}" }),
+    [2640, -100], { ...retry(2, 1000), onError: 'continueRegularOutput' });
+  put(w, 'Synced', { type: 'n8n-nodes-base.noOp', v: 1, p: {} }, [2640, 100]);
+  sticky(w, '## Resumable steps\nEach step saves its result id. A re-run only does the missing steps, so a replay never ships an order twice.\n\n- 3 tries per call; timeouts are retried with the **same Idempotency-Key**.\n- A step that still fails is recorded, the other step still runs.\n- Parked orders are retried every 10 min; after 5 attempts -> needs a human.', [560, -420], 560, 250, 4);
+  const L = (a, b, o) => w.link(a, b, o);
+  L('When called (order_id)', 'Config'); L('Config', 'Load order state'); L('Load order state', 'Map order to 3PL + invoice payloads'); L('Map order to 3PL + invoice payloads', 'Shipment missing?');
+  L('Shipment missing?', '3PL: create shipment (3 tries)', 0); L('Shipment missing?', 'Invoice missing?', 1);
+  L('3PL: create shipment (3 tries)', 'Save shipment id', 0); L('3PL: create shipment (3 tries)', 'Record 3PL error', 1);
+  L('Save shipment id', 'Invoice missing?'); L('Record 3PL error', 'Invoice missing?');
+  L('Invoice missing?', 'Accounting: create invoice (3 tries)', 0); L('Invoice missing?', 'Finalize status', 1);
+  L('Accounting: create invoice (3 tries)', 'Save invoice id', 0); L('Accounting: create invoice (3 tries)', 'Record accounting error', 1);
+  L('Save invoice id', 'Finalize status'); L('Record accounting error', 'Finalize status');
+  L('Finalize status', 'Still pending?'); L('Still pending?', 'Slack: #ops step parked', 0); L('Still pending?', 'Synced', 1);
+  return w.json();
+}
+
+function orderReplay() {
+  const w = W('OrderReplay00001', 'Orders: retry parked orders (every 10 min)', ['sample', 'orders']);
+  put(w, 'Every 10 minutes', { type: 'n8n-nodes-base.scheduleTrigger', v: 1.2, p: { rule: { interval: [{ field: 'minutes', minutesInterval: 10 }] } } }, [0, 0]);
+  put(w, 'Ops: run replay now (webhook)', webhook('orders-replay', 'lastNode'), [0, 180]);
+  put(w, 'Find parked orders', pg("SELECT order_id FROM orders.sync WHERE status = 'parked' ORDER BY order_id LIMIT 50;"), [240, 80]);
+  put(w, 'Run order steps (sub-workflow)', { type: 'n8n-nodes-base.executeWorkflow', v: 1.2, p: { source: 'database', workflowId: { __rl: true, value: 'OrderSteps000001', mode: 'id' }, mode: 'each', options: { waitForSubWorkflow: true } } }, [480, 80]);
+  const L = (a, b) => w.link(a, b);
+  L('Every 10 minutes', 'Find parked orders'); L('Ops: run replay now (webhook)', 'Find parked orders'); L('Find parked orders', 'Run order steps (sub-workflow)');
+  return w.json();
+}
+
 // ---------------------------------------------------------------- write
 const err = errorWorkflow();
 write('01-telegram-booking-bot', '01_booking_bot.json', booking());
@@ -535,6 +740,13 @@ write('03-after-hours-missed-call-followup', '01_missed_call_text_back.json', mi
 write('03-after-hours-missed-call-followup', '02_sms_reply_triage.json', smsReply());
 write('03-after-hours-missed-call-followup', '03_morning_digest.json', digest());
 write('03-after-hours-missed-call-followup', '99_ops_error_alert.json', err);
+write('04-pdf-pagos-a-google-sheets', '01_pagos_pdf_a_sheets.json', pagosPdf());
+write('04-pdf-pagos-a-google-sheets', '01_pagos_pdf_a_sheets_PRODUCCION.json', pagosPdf(true));
+write('04-pdf-pagos-a-google-sheets', '99_ops_error_alert.json', err);
+write('05-order-sync-partial-failure-recovery', '01_order_webhook.json', orderWebhook());
+write('05-order-sync-partial-failure-recovery', '02_order_steps.json', orderSteps());
+write('05-order-sync-partial-failure-recovery', '03_retry_parked_orders.json', orderReplay());
+write('05-order-sync-partial-failure-recovery', '99_ops_error_alert.json', err);
 
 // Demo credentials (fake values, local mocks only). n8n encrypts them on import.
 const creds = [
@@ -542,6 +754,9 @@ const creds = [
   { id: CRED.hubspot.id, name: CRED.hubspot.name, type: 'httpHeaderAuth', data: { name: 'Authorization', value: 'Bearer pat-na1-00000000-demo' } },
   { id: CRED.crm.id, name: CRED.crm.name, type: 'httpHeaderAuth', data: { name: 'x-api-key', value: 'demo-crm-key' } },
   { id: CRED.twilio.id, name: CRED.twilio.name, type: 'httpBasicAuth', data: { user: 'ACdemo0000000000000000000000000000', password: 'demo-auth-token' } },
+  { id: CRED.sheets.id, name: CRED.sheets.name, type: 'httpHeaderAuth', data: { name: 'Authorization', value: 'Bearer ya29.demo-not-a-real-token' } },
+  { id: CRED.tpl.id, name: CRED.tpl.name, type: 'httpHeaderAuth', data: { name: 'Authorization', value: 'Bearer demo-3pl-key' } },
+  { id: CRED.acct.id, name: CRED.acct.name, type: 'httpHeaderAuth', data: { name: 'Authorization', value: 'Bearer demo-accounting-key' } },
 ];
 fs.writeFileSync(path.join(ROOT, '00-shared', 'credentials.demo.json'), JSON.stringify(creds, null, 2));
 console.log('wrote 00-shared/credentials.demo.json');

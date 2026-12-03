@@ -1,0 +1,54 @@
+# Order sync: end-to-end run  2026-12-03T13:27:04.401Z
+
+## Webhook security and dedupe
+PASS  bad HMAC -> 401, nothing stored  -> 401 {"error":"invalid signature"}
+PASS  valid order -> 200 accepted, answered before the steps run  -> 104 ms
+PASS  3PL shipment + invoice created, status synced  -> synced, attempts 0, SHP-1001 / INV-1001
+PASS  Shopify re-delivers the same order -> 200 duplicate  -> {"status":"duplicate","order_id":"5550000000001"}
+PASS  still 1 shipment and 1 invoice
+
+## 3PL rate-limited (429 twice, then OK)
+PASS  retried and synced  -> 429,429,201 -> synced, attempts 0, SHP-1002 / INV-1002
+
+## 3PL creates the shipment but answers after our 3 s timeout
+PASS  retry reuses the Idempotency-Key -> exactly 1 shipment at the 3PL  -> 1 shipment(s); created SHP-1003, response delayed 6 s | replayed SHP-1003 (same key)
+
+## Accounting down: shipment goes out, invoice is parked
+PASS  status parked, shipment saved, invoice missing  -> parked, attempts 1, SHP-1004 / -
+PASS  accounting tried 3 times
+PASS  #ops gets "Parked ... pending: invoice ... auto-retry"  -> :warning: Parked: order #1004 | pending: invoice | attempt 1/5 | Accounting: 503 - "{\"status\":\"error\",\"message\":\"accounting unavailable (injected)\"}" | auto-retry in 10 min
+PASS  replay job: invoice created, order synced  -> synced, attempts 1, SHP-1004 / INV-1004
+PASS  replay did NOT call the 3PL again (no double shipment)
+
+## Both systems down for a long time -> needs a human after 5 attempts
+PASS  attempt 1 parked  -> parked, attempts 1, - / -
+PASS  after 5 attempts -> needs_human, replay stops picking it  -> needs_human, attempts 5, - / -
+PASS  #ops gets ":sos: Needs a human"  -> :sos: Needs a human: order #1005 | pending: 3PL shipment + invoice | attempt 5/5 | 3PL: 503 - "{\"status\":\"error\",\"message\":\"3pl unavailable (injected)\"}" | Accounting: 503 - "{\"status\":\"error\",\"message\":\"accounting unavailable (injected)\"}"
+PASS  needs_human orders are not retried automatically
+
+## Bad data -> error workflow
+PASS  order without address -> #ops-alerts with the reason and node  -> :rotating_light: Workflow "Orders: steps (3PL shipment + invoice), resumable" failed at node "Map order to 3PL + invoice payloads": Order #1006 has no usable shipping add
+
+## Final state
+- #1001: synced, attempts 0, SHP-1001 / INV-1001
+- #1002: synced, attempts 0, SHP-1002 / INV-1002
+- #1003: synced, attempts 0, SHP-1003 / INV-1003
+- #1004: synced, attempts 1, SHP-1004 / INV-1004
+- #1005: needs_human, attempts 5, - / -
+- #1006: received, attempts 0, - / -
+
+## Executions in n8n (steps sub-workflow)
+- 287 error 2026-12-03T13:27:50.558Z
+- 284 success 2026-12-03T13:27:44.165Z
+- 282 success 2026-12-03T13:27:37.895Z
+- 280 success 2026-12-03T13:27:31.705Z
+- 278 success 2026-12-03T13:27:25.497Z
+- 276 success 2026-12-03T13:27:19.146Z
+- 274 success 2026-12-03T13:27:18.884Z
+- 272 success 2026-12-03T13:27:15.358Z
+- 270 success 2026-12-03T13:27:10.347Z
+- 268 success 2026-12-03T13:27:06.793Z
+- 265 success 2026-12-03T13:27:04.640Z
+- 253 success 2026-12-03T13:25:41.800Z
+
+17 passed, 0 failed  (2026-12-03T13:27:54.732Z)

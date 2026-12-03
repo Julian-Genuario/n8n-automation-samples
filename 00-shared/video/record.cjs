@@ -11,7 +11,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const W = 1600, H = 900;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const which = process.argv[2];
-const DIRS = { '01': '01-telegram-booking-bot', '02': '02-lead-intake-retries-dlq', '03': '03-after-hours-missed-call-followup' };
+const DIRS = { '01': '01-telegram-booking-bot', '02': '02-lead-intake-retries-dlq', '03': '03-after-hours-missed-call-followup', '04': '04-pdf-pagos-a-google-sheets', '05': '05-order-sync-partial-failure-recovery' };
 const OUT = path.join(ROOT, DIRS[which], 'evidence');
 
 const CAPTION_JS = `
@@ -35,9 +35,9 @@ async function go(url) {
   await page.waitForTimeout(url.startsWith(N8N) ? 3500 : 1200);
   await page.evaluate(CAPTION_JS); await cap(...current);
 }
-async function card(title, lines, ms = 5500) {
+async function card(title, lines, ms = 5500, kicker = 'n8n sample build') {
   await page.setContent(`<html><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0f1216;color:#e8ecf1;font-family:Segoe UI,system-ui,sans-serif">
-  <div style="max-width:1150px;padding:40px"><div style="font-size:15px;letter-spacing:.14em;text-transform:uppercase;color:#7d8a99;margin-bottom:18px">n8n sample build</div>
+  <div style="max-width:1150px;padding:40px"><div style="font-size:15px;letter-spacing:.14em;text-transform:uppercase;color:#7d8a99;margin-bottom:18px">${kicker}</div>
   <div style="font-size:44px;font-weight:700;line-height:1.18;margin-bottom:26px">${title}</div>
   ${lines.map(l => `<div style="font-size:22px;color:#b9c3ce;margin:9px 0">${l}</div>`).join('')}</div></body></html>`);
   await page.evaluate(CAPTION_JS); await cap('');
@@ -46,7 +46,8 @@ async function card(title, lines, ms = 5500) {
 async function openWorkflow(id) {
   await go(`${N8N}/workflow/${id}`);
   await dismissChecklist();
-  await page.locator('[data-test-id="zoom-to-fit"]').click().catch(() => {});
+  await page.keyboard.press('Escape').catch(() => {});
+  await page.locator('[data-test-id="zoom-to-fit"]').click({ timeout: 3000 }).catch(() => page.keyboard.press('1'));
   await sleep(800);
 }
 function node(name) { return page.locator('[data-test-id="canvas-node"]', { hasText: name }).first(); }
@@ -59,7 +60,7 @@ async function zoomAt(name, steps = 3) {
   await page.keyboard.up('Control');
   await sleep(700);
 }
-async function fit() { await page.locator('[data-test-id="zoom-to-fit"]').click().catch(() => {}); await sleep(900); }
+async function fit() { await page.locator('[data-test-id="zoom-to-fit"]').click({ timeout: 3000 }).catch(() => page.keyboard.press('1')); await sleep(900); }
 async function openNode(name, tab) {
   await node(name).dblclick(); await sleep(1500);
   if (tab) { await page.locator(`[data-test-id="tab-${tab}"]`).click().catch(() => {}); await sleep(900); }
@@ -86,12 +87,12 @@ async function findExecution(workflowId, nodeName) {
 async function dismissChecklist() {
   const ign = page.getByText('Ignore for all workflows');
   if (await ign.isVisible().catch(() => false)) {
-    await ign.click(); await sleep(600);
+    await ign.click({ timeout: 3000 }).catch(() => {}); await sleep(600);
     const confirm = page.locator('.el-message-box__btns button', { hasText: 'Ignore for all workflows' });
-    if (await confirm.isVisible().catch(() => false)) { await confirm.click(); await sleep(600); }
+    if (await confirm.isVisible().catch(() => false)) { await confirm.click({ timeout: 3000 }).catch(() => {}); await sleep(600); }
   }
   const box = page.locator('.el-message-box__btns button', { hasText: 'Ignore for all workflows' });
-  if (await box.isVisible().catch(() => false)) { await box.click(); await sleep(600); }
+  if (await box.isVisible().catch(() => false)) { await box.click({ timeout: 3000 }).catch(() => {}); await sleep(600); }
 }
 async function openExecution(workflowId, nodeName) {
   const id = await findExecution(workflowId, nodeName);
@@ -246,6 +247,94 @@ async function sample03() {
   await card('Included in the sample folder', ['3 workflows (JSON) + error-alert workflow', 'run-tests.mjs: 16 end-to-end checks, all passing (after-hours vs daytime, known caller, emergency, booking, STOP, repeat calls, follow-up, digest)', 'README with setup and the credentials to connect (Twilio, CRM, Slack)'], 7000);
 }
 
+// ------------------------------------------------------------------ 04 (español)
+async function sample04() {
+  const TD = path.join(ROOT, DIRS['04'], 'test-data');
+  const upload = async (file) => {
+    const fd = new FormData();
+    fd.append('file', new Blob([fs.readFileSync(path.join(TD, file))], { type: 'application/pdf' }), file);
+    const r = await fetch(N8N + '/webhook/pagos-pdf', { method: 'POST', body: fd });
+    return r.json().catch(() => ({}));
+  };
+  await fetch(MOCK + '/admin/reset');
+  await card('Comprobantes de pago en PDF -> Google Sheets, sin copiar a mano',
+    ['n8n lee la tabla del PDF, cruza cada pago con la hoja "Referencias" y lo carga en "Pagos"', 'Lo que no coincide va a "Revisión" con el motivo. Nada se carga dos veces', 'Datos inventados. Google Sheets simulado localmente con la forma real de la API v4. Sin voz: los rótulos explican cada paso'], 7000, 'n8n · solución a medida');
+  const png = fs.readFileSync(path.join(TD, 'relacion_pagos_nov_a.png')).toString('base64');
+  await page.setContent(`<html><body style="margin:0;background:#525659;display:flex;justify-content:center;overflow:hidden"><img src="data:image/png;base64,${png}" style="height:1500px;margin-top:-40px;box-shadow:0 0 18px #000"></body></html>`);
+  await page.evaluate(CAPTION_JS);
+  await cap('El PDF de entrada: relación de pagos SPEI', '8 movimientos con fecha, referencia, clave de rastreo, ordenante, RFC e importe');
+  await sleep(6500);
+  await openWorkflow('PagosPdfSheets01');
+  await cap('El flujo completo en n8n', 'Recibir PDF -> leer texto -> leer Referencias, Pagos y Revisión -> cruzar -> agregar filas en lote -> responder resumen');
+  await sleep(7500); await shot('01_editor.png');
+  await openNode('Interpretar tabla y cruzar con Referencias');
+  await cap('El cruce, en un solo nodo Code', 'Cada renglón: referencia válida -> existe en Referencias -> importe igual al esperado. Si no, va a Revisión con el motivo');
+  await sleep(8500); await shot('02_nodo_cruce.png');
+  await closeNode();
+
+  await go(`${MOCK}/ui/sheets.html`);
+  await cap('La planilla antes de empezar', 'Referencias tiene lo que calculan las fórmulas (referencia, cliente, RFC, importe esperado). Pagos y Revisión vacías');
+  await sleep(5500);
+  await cap('Se sube relacion_pagos_nov_a.pdf', 'Procesando...');
+  let r = await upload('relacion_pagos_nov_a.pdf');
+  await cap(`${r.cargados} pagos cargados en Pagos, ${r.a_revision} a Revisión`, 'Importe distinto (esperaba 12,500), pago sin referencia y referencia que no existe en la hoja. AG-00042 conserva los ceros');
+  await sleep(9000); await shot('03_planilla_cargada.png');
+  r = await upload('relacion_pagos_nov_a.pdf');
+  await cap('El mismo PDF otra vez: 0 filas nuevas', `${r.duplicados_ignorados} duplicados ignorados por la clave de rastreo`);
+  await sleep(5500);
+  r = await upload('relacion_pagos_nov_b.pdf');
+  await cap('Segundo PDF de la quincena', `${r.cargados} pagos nuevos cargados, ${r.duplicados_ignorados} repetido ignorado`);
+  await sleep(6000);
+  r = await upload('comprobante_escaneado.pdf');
+  await cap('PDF escaneado (es una imagen, no tiene texto)', 'No se pierde: queda en Revisión como "requiere OCR o carga manual"');
+  await sleep(6500); await shot('04_revision.png');
+  await openExecution('PagosPdfSheets01', 'Sheets: agregar filas a Pagos');
+  await cap('Cada ejecución queda registrada en n8n', 'Se ve qué entró, qué se cargó y qué se mandó a Revisión. Si Google falla, 3 reintentos y aviso por error');
+  await sleep(7000); await shot('05_ejecucion.png');
+  await card('Qué incluye', ['Workflow listo para importar: versión demo y versión con tu credencial de Google', 'PDFs de prueba + 20 pruebas de punta a punta, todas pasan', 'Patrón de referencia, columnas y tolerancia del importe en un solo nodo "Config"', 'Entrada por webhook; también puede leer adjuntos de Gmail o una carpeta de Drive'], 7500, 'n8n · solución a medida');
+}
+
+// ------------------------------------------------------------------ 05
+async function sample05() {
+  const { db } = await import('../testkit.mjs');
+  const { order, sendOrder } = await import(require('url').pathToFileURL(path.join(ROOT, DIRS['05'], 'test-data', 'orders.mjs')).href);
+  const HOOK = N8N + '/webhook/shopify-orders';
+  await fetch(MOCK + '/admin/reset');
+  await db('TRUNCATE orders.sync');
+  await card('Order sync that survives partial failures',
+    ['Shopify order -> 3PL shipment + accounting invoice, each step saved as it succeeds', 'Retries with idempotency keys, parked steps replayed later, never a double shipment', '3PL, accounting and Slack are local mocks that fail on demand. No voice: captions explain each step']);
+  await openWorkflow('OrderWebhook0001');
+  await cap('Entry point: verify, dedupe, answer fast', 'HMAC check on the raw body -> claim the order id in Postgres -> 200 to Shopify in ~100 ms -> run the steps');
+  await sleep(7500); await shot('01_editor_webhook.png');
+  await openWorkflow('OrderSteps000001');
+  await cap('The steps, as a resumable sub-workflow', 'Only missing steps run. Each call: 3 tries, then its error output records the failure and the next step still runs');
+  await sleep(7500); await shot('02_editor_steps.png');
+  await openNode('3PL: create shipment (3 tries)');
+  await cap('Naming: "&lt;system&gt;: &lt;action&gt; (&lt;retry policy&gt;)"', 'Idempotency-Key = order id + step, so a retry after a timeout cannot create a second shipment');
+  await sleep(7500);
+  await closeNode();
+
+  await go(`${MOCK}/ui/orders.html`);
+  await cap('1. Normal order', 'Shipment and invoice created');
+  await sendOrder(HOOK, order(5550000000001)); await sleep(4500);
+  await fetch(`${MOCK}/admin/mode?svc=3pl&mode=flaky`);
+  await cap('2. 3PL rate-limits us (429, 429)', 'Retried 1.5 s apart, then it goes through');
+  await sendOrder(HOOK, order(5550000000002)); await sleep(7000); await shot('03_flaky_3pl.png');
+  await fetch(`${MOCK}/admin/mode?svc=3pl&mode=commit-then-timeout`);
+  await cap('3. 3PL creates the shipment but answers too late (timeout)', 'The retry sends the same Idempotency-Key: the 3PL replays SHP-1003 instead of shipping twice');
+  await sendOrder(HOOK, order(5550000000003)); await sleep(9000);
+  await fetch(`${MOCK}/admin/mode?svc=3pl&mode=ok`); await fetch(`${MOCK}/admin/mode?svc=accounting&mode=down`);
+  await cap('4. Accounting is down', 'Shipment still goes out. The invoice step is parked and #ops is told it will auto-retry');
+  await sendOrder(HOOK, order(5550000000004)); await sleep(8500); await shot('04_accounting_down.png');
+  await fetch(`${MOCK}/admin/mode?svc=accounting&mode=ok`);
+  await cap('5. Accounting is back: the replay job runs (every 10 min, by hand here)', 'Only the invoice is created. The 3PL is not called again');
+  await fetch(N8N + '/webhook/orders-replay', { method: 'POST' }); await sleep(6500); await shot('05_replay.png');
+  await openExecution('OrderSteps000001', 'Record accounting error');
+  await cap('How the failure was handled, step by step', 'Order #1004: shipment saved -> invoice failed 3 times -> error recorded -> status parked -> Slack');
+  await sleep(8500); await shot('06_execution_failure_path.png');
+  await card('Included in the sample folder', ['3 workflows (webhook, resumable steps, replay) + error-alert workflow', 'schema.sql: one row per order with each step\'s result id', 'run-tests.mjs: 17 end-to-end checks, all passing (bad HMAC, duplicates, 429, timeout, outage, 5 attempts -> human, bad data)', 'README with setup, credentials and naming convention'], 7500);
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const tmp = path.join(OUT, '_raw'); fs.rmSync(tmp, { recursive: true, force: true });
@@ -256,7 +345,7 @@ async function sample03() {
   ctxRef = ctx;
   page = await ctx.newPage();
   const t0 = Date.now();
-  try { await { '01': sample01, '02': sample02, '03': sample03 }[which](); }
+  try { await { '01': sample01, '02': sample02, '03': sample03, '04': sample04, '05': sample05 }[which](); }
   catch (e) { console.error('SCENE ERROR', String(e).split('\n')[0]); await page.screenshot({ path: path.join(OUT, '_error.png') }).catch(() => {}); }
   const vid = await page.video().path();
   await ctx.close(); await browser.close();

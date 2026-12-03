@@ -1,0 +1,64 @@
+{
+  "id": "OpsErrorAlert001",
+  "name": "Ops: error alert (Error Trigger -> Slack)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "bcefb369-3814-4f88-9804-086e1db456e5",
+      "name": "On any workflow error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "a72aa71e-317b-416e-9b34-bc256809875e",
+      "name": "Slack: post to #ops-alerts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5680/slack/webhook",
+        "options": {
+          "timeout": 5000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: ':rotating_light: Workflow \"' + $json.workflow.name + '\" failed at node \"' + ($json.execution.lastNodeExecuted || '?') + '\": ' + ($json.execution.error?.message || 'unknown error') + ' | execution ' + $json.execution.id }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "On any workflow error": {
+      "main": [
+        [
+          {
+            "node": "Slack: post to #ops-alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>Planilla de pagos (mock de Google Sheets)</title>
+<style>
+  body { margin:0; font:13px/1.4 Arial, sans-serif; background:#f8f9fa; color:#202124; }
+  header { display:flex; align-items:center; gap:14px; padding:10px 16px; background:#fff; border-bottom:1px solid #dadce0; }
+  header .logo { width:26px; height:34px; background:#0f9d58; border-radius:3px; position:relative; }
+  header .logo:after { content:''; position:absolute; left:6px; top:11px; width:14px; height:14px; border:2px solid #fff; border-radius:1px; }
+  header b { font-size:18px; font-weight:400; } header small { color:#5f6368; margin-left:auto; }
+  .pill { padding:3px 10px; border-radius:99px; background:#e6f4ea; color:#137333; font-size:12px; } .pill.down { background:#fce8e6; color:#c5221f; } .pill.flaky { background:#fef7e0; color:#b06000; }
+  .wrap { display:grid; grid-template-columns: 1fr 1fr; gap:12px; padding:12px; }
+  .panel { background:#fff; border:1px solid #dadce0; overflow:auto; max-height:calc(50vh - 46px); }
+  .panel.wide { grid-column: 1 / span 2; }
+  .tab { display:inline-block; padding:6px 14px; font-weight:bold; color:#188038; border-bottom:3px solid #188038; background:#e6f4ea; }
+  .tab .n { font-weight:normal; color:#5f6368; margin-left:6px; }
+  table { border-collapse:collapse; width:100%; font-size:12.5px; }
+  th { background:#f1f3f4; color:#5f6368; font-weight:normal; border:1px solid #e0e0e0; padding:3px 6px; text-align:left; position:sticky; top:0; }
+  td { border:1px solid #e0e0e0; padding:3px 6px; white-space:nowrap; }
+  td.rn, th.rn { background:#f1f3f4; color:#5f6368; text-align:center; width:26px; }
+  tr.hdr td { font-weight:bold; background:#fafafa; }
+  tr.new td { animation: flash 2.6s ease-out; }
+  @keyframes flash { 0% { background:#b7e1cd; } 100% { background:transparent; } }
+  td.num { text-align:right; } td.why { color:#c5221f; }
+</style></head>
+<body>
+<header><div class="logo"></div><b>Cobranza 2026 · planilla de prueba</b><span id="mode"></span><small>Mock local de la API de Google Sheets v4 · se actualiza solo</small></header>
+<div class="wrap">
+  <div class="panel wide"><div class="tab">Pagos<span class="n" id="nPagos"></span></div><table id="Pagos"></table></div>
+  <div class="panel"><div class="tab" style="color:#c5221f;border-color:#c5221f;background:#fce8e6">Revisión<span class="n" id="nRev"></span></div><table id="Revisión"></table></div>
+  <div class="panel"><div class="tab" style="color:#1a73e8;border-color:#1a73e8;background:#e8f0fe">Referencias (valores de las fórmulas)</div><table id="Referencias"></table></div>
+</div>
+<script>
+const seen = {};
+const L = 'ABCDEFGHIJ';
+function render(tab, rows) {
+  const prev = seen[tab] || 0; seen[tab] = rows.length;
+  const cols = Math.max(...rows.map(r => r.length));
+  let h = '<tr><th class="rn"></th>' + Array.from({ length: cols }, (_, i) => `<th>${L[i]}</th>`).join('') + '</tr>';
+  rows.forEach((r, i) => {
+    const cls = i === 0 ? 'hdr' : (prev && i >= prev ? 'new' : '');
+    h += `<tr class="${cls}"><td class="rn">${i + 1}</td>` + Array.from({ length: cols }, (_, j) => {
+      const v = r[j] ?? ''; const isNum = typeof v === 'number' || (i > 0 && /Importe/.test(rows[0][j] || ''));
+      const why = tab === 'Revisión' && j === 4 && i > 0;
+      return `<td class="${isNum ? 'num' : ''} ${why ? 'why' : ''}">${isNum && v !== '' ? Number(v).toLocaleString('es-MX', { minimumFractionDigits: 2 }) : v}</td>`;
+    }).join('') + '</tr>';
+  });
+  document.getElementById(tab).innerHTML = h;
+}
+async function refresh() {
+  try {
+    const s = await (await fetch('/admin/state')).json();
+    const sig = JSON.stringify(s.sheets) + s.modes.sheets;
+    if (sig !== window.__sig) {
+      window.__sig = sig;
+      for (const t of ['Pagos', 'Revisión', 'Referencias']) render(t, s.sheets[t]);
+      document.getElementById('nPagos').textContent = (s.sheets.Pagos.length - 1) + ' filas';
+      document.getElementById('nRev').textContent = (s.sheets['Revisión'].length - 1) + ' filas';
+      const m = s.modes.sheets; document.getElementById('mode').innerHTML = `<span class="pill ${m}">API de Sheets: ${m === 'ok' ? 'OK' : m === 'down' ? 'caída' : '429 límite de cuota'}</span>`;
+    }
+  } catch (e) {}
+  setTimeout(refresh, 600);
+}
+refresh();
+</script>
+</body></html>

@@ -1,0 +1,48 @@
+# PDF de pagos -> Google Sheets: prueba de punta a punta  2026-12-03T13:26:14.672Z
+
+## Entradas inválidas
+PASS  sin archivo -> 400 con mensaje  -> 400
+PASS  PDF dañado -> 422 "PDF ilegible", nada cargado  -> {"error":"No se pudo abrir el PDF (dañado o con contraseña)."}
+
+## Relación de pagos A (8 movimientos)
+PASS  responde 200 con resumen  -> {"archivo":"relacion_pagos_nov_a.pdf","movimientos_en_pdf":8,"cargados":5,"a_revision":3,"duplicados_ignorados":0} en 123 ms
+PASS  8 movimientos leídos del PDF
+PASS  5 pagos cargados en Pagos  -> AG-00412, AG-00413, AG-00042, AG-00418, AG-00420
+PASS  cliente y concepto salen de Referencias
+PASS  AG-00042 conserva los ceros y el importe 3480.50  -> ["06/11/2026","AG-00042","Abarrotes La Palma","ALP980714MM2",3480.5,"BNET01002611060000042","Factura F-1042","relacion_pagos_nov_a.pdf","2026-12-03 07:26"]
+PASS  3 filas a Revisión
+PASS  motivo: importe distinto (esperado 12500.00)
+PASS  motivo: sin referencia válida
+PASS  motivo: referencia no encontrada
+PASS  una sola escritura por hoja (append en lote)  -> Pagos!append 5 row(s) | Revisión!append 3 row(s)
+
+## El mismo PDF otra vez (reenvío o doble carga)
+PASS  0 cargados, 8 duplicados ignorados  -> {"archivo":"relacion_pagos_nov_a.pdf","movimientos_en_pdf":8,"cargados":0,"a_revision":0,"duplicados_ignorados":8}
+PASS  Pagos y Revisión sin filas nuevas
+
+## Relación B (2 nuevos + 1 repetido de A)
+PASS  2 cargados, 1 duplicado  -> {"archivo":"relacion_pagos_nov_b.pdf","movimientos_en_pdf":3,"cargados":2,"a_revision":0,"duplicados_ignorados":1}
+PASS  Pagos tiene 7 filas
+
+## PDF escaneado (sin capa de texto)
+PASS  va a Revisión con "requiere OCR", no se pierde  -> {"archivo":"comprobante_escaneado.pdf","movimientos_en_pdf":0,"cargados":0,"a_revision":1,"duplicados_ignorados":0}
+
+## Google Sheets con límite de cuota (429 dos veces y después OK)
+PASS  se reintenta y carga igual los 5 pagos  -> 10 respuestas 429 reintentadas, 20359 ms
+
+## Google Sheets caído
+PASS  el envío falla (no hay carga a medias)  -> 500
+PASS  aviso a #ops-alerts con el nodo que falló  -> :rotating_light: Workflow "Pagos PDF -> Google Sheets (cruce con Referencias)" failed at node "Sheets: leer Referencias": Service unavailable - try again later 
+
+## Ejecuciones en n8n
+- 261 error 2026-12-03T13:26:35.732Z
+- 260 success 2026-12-03T13:26:15.325Z
+- 259 success 2026-12-03T13:26:15.193Z
+- 258 success 2026-12-03T13:26:15.082Z
+- 257 success 2026-12-03T13:26:14.957Z
+- 256 success 2026-12-03T13:26:14.829Z
+- 255 success 2026-12-03T13:26:14.755Z
+- 254 success 2026-12-03T13:26:14.699Z
+- 251 success 2026-12-03T13:25:27.955Z
+
+20 passed, 0 failed  (2026-12-03T13:26:42.491Z)
